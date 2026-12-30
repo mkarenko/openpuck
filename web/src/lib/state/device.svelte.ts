@@ -66,6 +66,8 @@ class DeviceState {
 	 * it is faster, and the only one that can update firmware.
 	 */
 	carrier = $state<Carrier>('usb');
+	/** Shown by the Bluetooth button: the log is out of sight on a phone. */
+	bleProblem = $state('');
 
 	private usb: Transport;
 	private ble: BleTransport;
@@ -231,7 +233,9 @@ class DeviceState {
 		// With a puck already on USB this is a deliberate switch of carrier
 		// (or a second puck); the USB session stays as it is until BLE is up.
 		if (!this.usb.connected) this.conn = 'connecting';
+		this.bleProblem = '';
 		const ok = await this.ble.connect();
+		this.bleProblem = this.ble.problem;
 		if (!ok && this.conn === 'connecting') this.conn = 'disconnected';
 	}
 

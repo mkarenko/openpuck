@@ -158,6 +158,9 @@
 									</button>
 								{/if}
 							</div>
+							{#if device.bleProblem}
+								<p class="text-error-700-300 mt-3 max-w-lg text-sm" role="alert">{device.bleProblem}</p>
+							{/if}
 							{#if bleSupported}
 								<p class="text-app-muted mt-3 max-w-lg text-xs">
 									Bluetooth reaches a puck that is plugged into something else — a console, a dock, a TV. It is off
