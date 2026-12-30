@@ -20,7 +20,7 @@
 -->
 <Popover>
 	<Popover.Trigger
-		class="text-app-faint hover:text-primary-700-300 inline-flex shrink-0 items-center transition-colors"
+		class="text-app-faint hover:text-primary-700-300 inline-flex shrink-0 items-center transition-colors pointer-coarse:-m-2.5 pointer-coarse:p-2.5"
 		aria-label={title ? `About ${title}` : 'More information'}
 	>
 		{#if question}<QuestionIcon size={15} />{:else}<InfoIcon size={14} />{/if}

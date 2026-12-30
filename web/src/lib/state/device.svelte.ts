@@ -1,7 +1,8 @@
 import { parseBlob, STAGE_NAMES, type DeviceStatus } from '$lib/protocol/blob';
 import { buildBlob, buildDongleFrame, FIXTURE_LIZARD } from '$lib/protocol/fixtures';
 import { Transport, MARK_BONDS, MARK_PAIRED, type PuckTransport, type TransportEvents } from '$lib/usb/transport';
-import { BleTransport, bleSupported } from '$lib/ble/transport';
+import { BleTransport, bleCanRemember, bleSupported } from '$lib/ble/transport';
+import { loadPucks, NO_PUCKS, savePucks, withoutPuck, withPuck, type BlePucks } from '$lib/ble/pucks';
 import {
 	BK_OP,
 	BOND_FRAME_MIN,
@@ -45,6 +46,8 @@ const POLL_MS = 600;
  * forever. Only the host can see that, hence this timeout.
  */
 const HEARTBEAT_TIMEOUT_MS = 2500;
+/** A rebooting puck is back on USB within about 3 s; only after that is it worth going to Bluetooth. */
+const AUTO_BLE_DELAY_MS = 4000;
 
 class DeviceState {
 	conn = $state<ConnState>('disconnected');
@@ -68,6 +71,13 @@ class DeviceState {
 	carrier = $state<Carrier>('usb');
 	/** Shown by the Bluetooth button: the log is out of sight on a phone. */
 	bleProblem = $state('');
+	/** The remembered pucks and the one to connect to whenever USB is not in use. */
+	blePucks = $state.raw<BlePucks>(NO_PUCKS);
+	/** Name of the puck being looked for; '' when not looking. */
+	bleSearching = $state('');
+	/** The browser does not list that puck, so the picker may be needed again. */
+	bleUnlisted = $state(false);
+	private autoBleStop = new AbortController();
 
 	private usb: Transport;
 	private ble: BleTransport;
@@ -114,7 +124,8 @@ class DeviceState {
 			onOpen: ({ isDongle, serial }) => {
 				// A cable beats the radio: plugging in mid-session moves the
 				// panel onto USB. Going the other way takes the Bluetooth button.
-				if (carrier === 'usb' && this.carrier === 'ble') this.ble.close();
+				if (carrier === 'usb') this.stopBle();
+				else this.bleSearching = '';
 				this.carrier = carrier;
 				this.isDongle = isDongle;
 				this.dongle = null;
@@ -131,7 +142,7 @@ class DeviceState {
 				if (carrier !== this.carrier) return;
 				// Bluetooth dropped with a cable still attached: carry on over it.
 				if (carrier === 'ble' && this.usb.connected) {
-					this.ble.close();
+					this.stopBle();
 					this.carrier = 'usb';
 					this.serial = this.usb.device?.serialNumber ?? '?';
 					this.lizardLoaded = false;
@@ -147,6 +158,8 @@ class DeviceState {
 				this.hardWedge = null;
 				logs.warn('device disconnected (mode-switch / watchdog reboot) — auto-reconnecting when it returns');
 				trail.add('device disconnected — reset or replug; reason logged on reconnect');
+				if (carrier === 'usb') this.startAutoBle(AUTO_BLE_DELAY_MS);
+				else if (this.ble.keepTrying) this.bleSearching = this.ble.device?.name ?? 'puck';
 			},
 			onWedge: ({ stage, stallMs }) => {
 				const name = STAGE_NAMES[stage] ?? `stage ${stage}`;
@@ -212,16 +225,107 @@ class DeviceState {
 			readRaw: (n) => this.transport.readRaw(n),
 		});
 		this.usb.listen();
-		void this.usb.autoConnect();
+		if (bleSupported) this.blePucks = loadPucks();
+		void this.usb.autoConnect().then((ok) => {
+			if (!ok) this.startAutoBle();
+		});
+		// A link left behind by a closed page keeps the puck from advertising.
+		window.addEventListener('pagehide', () => this.ble.close());
+		window.addEventListener('pageshow', (e) => {
+			if (e.persisted && !this.usb.connected) this.startAutoBle();
+		});
 		setInterval(() => this.checkHeartbeat(), 1000);
 	}
 
 	async connect() {
-		this.ble.close();
+		this.stopBle();
 		this.carrier = 'usb';
 		this.conn = 'connecting';
 		const ok = await this.usb.connect();
 		if (!ok && this.conn === 'connecting') this.conn = 'disconnected';
+		if (!ok) this.startAutoBle();
+	}
+
+	private stopBle() {
+		this.autoBleStop.abort();
+		this.bleSearching = '';
+		this.bleUnlisted = false;
+		this.ble.close();
+	}
+
+	private setPucks(s: BlePucks) {
+		this.blePucks = s;
+		savePucks(s);
+	}
+
+	private startAutoBle(delayMs = 0) {
+		if (this.blePucks.auto) this.seekPuck(delayMs);
+	}
+
+	/**
+	 * Look for the selected puck until it answers. Only one tab does this at a
+	 * time, by holding a lock: the browser shares one link between tabs, and
+	 * each would then read the replies meant for the other.
+	 */
+	private seekPuck(delayMs = 0) {
+		this.autoBleStop.abort();
+		const find = () => this.blePucks.pucks.find((p) => p.id === this.blePucks.selected);
+		if (!bleCanRemember || !find()) return;
+		const stop = (this.autoBleStop = new AbortController()).signal;
+		const run = async () => {
+			await new Promise((r) => setTimeout(r, delayMs));
+			// An update reboots the puck and waits for it to come back on USB.
+			while (fwup.modal.open && !fwup.modal.done) await new Promise((r) => setTimeout(r, 1000));
+			const want = find();
+			if (stop.aborted || !want || this.usb.connected || this.ble.device) return;
+			this.bleSearching = want.name;
+			logs.info(`looking for ${want.name} over Bluetooth`);
+			void this.ble.resume(want, (d) => {
+				this.bleUnlisted = !d;
+				if (d && d.id !== want.id) this.setPucks(withPuck(this.blePucks, { id: d.id, name: want.name }));
+			});
+			await new Promise((r) => stop.addEventListener('abort', r, { once: true }));
+		};
+		// Aborting a request still waiting for the lock rejects it.
+		navigator.locks.request('openpuck-auto-ble', { signal: stop }, run).catch(() => {});
+	}
+
+	/** Connect to a remembered puck, dropping the one in use. */
+	usePuck(id: string) {
+		this.setPucks({ ...this.blePucks, selected: id });
+		this.bleProblem = '';
+		if (this.usb.connected) return;
+		const wasOnBle = this.overBle;
+		this.stopBle();
+		if (wasOnBle) {
+			this.polling = false;
+			this.status = null;
+			this.conn = 'disconnected';
+		}
+		this.seekPuck();
+	}
+
+	setBleAuto(auto: boolean) {
+		this.setPucks({ ...this.blePucks, auto });
+		this.ble.keepTrying = auto && !!this.ble.device;
+		if (this.ble.connected || this.usb.connected) return;
+		if (auto) this.startAutoBle();
+		else this.stopBle();
+	}
+
+	/** Stop looking; the next page load tries again. */
+	stopSeeking() {
+		if (!this.ble.connected) this.stopBle();
+	}
+
+	async forgetPuck(id: string) {
+		if (this.ble.device?.id === id && !this.ble.connected) this.stopBle();
+		if (this.blePucks.selected === id) this.ble.keepTrying = false;
+		this.setPucks(withoutPuck(this.blePucks, id));
+		// The grant of the puck in use goes with it, and the link with the grant.
+		if (this.ble.device?.id === id) return;
+		const d = (await navigator.bluetooth?.getDevices?.().catch(() => []))?.find((x) => x.id === id);
+		await d?.forget?.().catch(() => {});
 	}
 
 	/**
@@ -234,9 +338,18 @@ class DeviceState {
 		// (or a second puck); the USB session stays as it is until BLE is up.
 		if (!this.usb.connected) this.conn = 'connecting';
 		this.bleProblem = '';
+		this.autoBleStop.abort();
+		this.bleSearching = '';
+		this.bleUnlisted = false;
 		const ok = await this.ble.connect();
 		this.bleProblem = this.ble.problem;
 		if (!ok && this.conn === 'connecting') this.conn = 'disconnected';
+		const d = this.ble.device;
+		if (ok && d) {
+			this.setPucks(withPuck(this.blePucks, { id: d.id, name: d.name ?? 'puck' }));
+			this.ble.keepTrying = this.blePucks.auto;
+		}
+		if (!ok) this.startAutoBle();
 	}
 
 	/** Write one config field, then re-read so the UI reflects what stuck. */
@@ -721,7 +834,7 @@ class DeviceState {
 	demo = $state(false);
 
 	/** Renders the shell against a recorded blob, for layout work without hardware. */
-	loadFixture() {
+	loadFixture(blob = buildBlob()) {
 		// Fixture mode skips init(), so diagnostics still needs its port.
 		diag.bind({
 			get connected() {
@@ -732,7 +845,7 @@ class DeviceState {
 			readRaw: (n) => this.transport.readRaw(n),
 		});
 		this.demo = true;
-		this.applyBlob(buildBlob());
+		this.applyBlob(blob);
 		this.conn = 'connected';
 		this.lizardLoaded = true; // no device to dump from
 		this.lizard = structuredClone(FIXTURE_LIZARD);
@@ -763,4 +876,4 @@ export const device = new DeviceState();
 export const usbSupported = typeof navigator !== 'undefined' && 'usb' in navigator;
 /** Whether this browser can reach a puck at all: over WebUSB, or Web Bluetooth. */
 export const supported = usbSupported || bleSupported;
-export { bleSupported };
+export { bleCanRemember, bleSupported };

@@ -1,12 +1,14 @@
 <script lang="ts">
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import UploadIcon from '@lucide/svelte/icons/upload';
-	import { device } from '$lib/state/device.svelte';
+	import { bleSupported, device } from '$lib/state/device.svelte';
 	import { bondedCount, parseBackup, type Backup } from '$lib/protocol/backup';
 	import { logs } from '$lib/state/log.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 	import PairedPucks from '$lib/sections/PairedPucks.svelte';
 	import Panel from '$lib/components/Panel.svelte';
+	import BlePucks from '$lib/components/BlePucks.svelte';
+	import MonitorSidebar from '$lib/components/MonitorSidebar.svelte';
 	import Stat from '$lib/components/Stat.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
 	import GateBadge from '$lib/components/GateBadge.svelte';
@@ -81,6 +83,9 @@
 	}
 </script>
 
+{#if !device.isDongle}
+	<div class="mb-4 lg:hidden"><MonitorSidebar card /></div>
+{/if}
 {#if device.isDongle}
 	<div class="mb-4"><PairedPucks /></div>
 {/if}
@@ -110,6 +115,12 @@
 					/>
 				{/if}
 			</div>
+		</Panel>
+	{/if}
+
+	{#if bleSupported && !device.isDongle}
+		<Panel title="Bluetooth pucks">
+			<BlePucks />
 		</Panel>
 	{/if}
 

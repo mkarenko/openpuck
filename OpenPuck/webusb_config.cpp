@@ -672,13 +672,15 @@ static bool webusbSendRfStatus()
 //   controller so the panel's gyro tester can replay mode 15's mapper.
 //   [usb flags][auth state][console packets u16] (XboneUsbStatus, XB_AUTH_*)
 //   [profile in use][profile count]
+//   [nRF build id u32][nRF build time u32][bridge build id u32][bridge build time u32]
 //   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
 //   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
 //   reaching the bridge.
 // The bridge state is only as fresh as its last HostStatus; the panel sends 0x28 Hello first.
 static volatile bool g_xsRequest = false;
 
-#define WB_XS_LEN (2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11 + 4 + 2)
+#define WB_XS_LEN \
+	(2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11 + 4 + 2 + 16)
 
 static void webusbBuildXs(uint8_t *f)
 {
@@ -739,6 +741,12 @@ static void webusbBuildXs(uint8_t *f)
 	*q++ = (uint8_t)(us.consolePackets >> 8);
 	*q++ = xsConfigProfile();
 	*q++ = seriouspuck::kXsProfiles;
+	const seriouspuck::BuildStamp own = seriouspuck::build_stamp();
+	const seriouspuck::BuildStamp &bridge = spLinkBridgeBuild();
+	const uint32_t builds[] = { own.id, own.time, bridge.id, bridge.time };
+	for (uint32_t w : builds)
+		for (uint8_t shift = 0; shift < 32u; shift += 8u)
+			*q++ = (uint8_t)(w >> shift);
 }
 
 static bool webusbSendXs()

@@ -25,9 +25,8 @@ export const XS_CMD = {
 } as const;
 
 export const XS_RESTORE_DEFAULTS = 0xff;
-/** Set commands in place of a field: switch to profile `value`, copy the profile in use over it. */
+/** Set command in place of a field: switch to profile `value`. */
 export const XS_SELECT_PROFILE = 0xfe;
-export const XS_COPY_PROFILE = 0xfd;
 
 /** kXsSettingsVersion in xs_settings.hpp; the field numbers below follow it. */
 export const XS_VERSION = 2;
@@ -72,7 +71,30 @@ export const XS_FIELD = {
 	rightTriggerStart: 35,
 	rightTriggerFull: 36,
 	profileChord: 37,
+	// Not offered: the console shows every wired controller as plugged in,
+	// Microsoft's own included, whatever battery level it reports.
 	battery: 38,
+	padMouseGlide: 39,
+	padMouseDiv: 40,
+	// RemapButton in mapper.hpp: 0 keeps the button's own function, XS_NOTHING
+	// silences it.
+	a: 41,
+	b: 42,
+	x: 43,
+	y: 44,
+	lb: 45,
+	rb: 46,
+	l3: 47,
+	r3: 48,
+	menu: 49,
+	view: 50,
+	dpadUp: 51,
+	dpadDown: 52,
+	dpadLeft: 53,
+	dpadRight: 54,
+	guide: 55,
+	lt: 56,
+	rt: 57,
 } as const;
 
 /** Bits of XS_FIELD.padSticks. */
@@ -119,11 +141,19 @@ export const xsHasExtras = (v: readonly number[]) => v.length > XS_FIELD.steamRu
 export const xsHasMouse = (v: readonly number[]) => v.length > XS_FIELD.padMouseDeadzone;
 /** Profiles, trackpad clicks, gyro button, stick and trigger shaping, battery. */
 export const xsHasProfiles = (v: readonly number[]) => v.length > XS_FIELD.battery;
-/** How many XS_ACTIONS / XS_GYRO_MODES such older firmware knows. */
+/** The mouse-like trackpad has the divisor and friction of the trackpad mouse. */
+export const xsHasGlide = (v: readonly number[]) => v.length > XS_FIELD.padMouseDiv;
+
+/** Every button can press something else, not only the paddles, QAM and trackpads. */
+export const xsHasRemap = (v: readonly number[]) => v.length > XS_FIELD.rt;
+
+/** How many XS_ACTIONS / XS_GYRO_MODES firmware without the extras knows. */
 export const XS_OLD_ACTIONS = 16;
 export const XS_OLD_GYRO_MODES = 4;
 
-/** XsAction: what a back paddle or QAM presses. */
+/** ActNothing in xs_settings.hpp. */
+export const XS_NOTHING = 63;
+/** XsAction: what a remapped button presses. */
 export const XS_ACTIONS = [
 	'— none —',
 	'A',
@@ -145,9 +175,6 @@ export const XS_ACTIONS = [
 	'LT',
 	'RT',
 ] as const;
-
-/** QAM has no "none": 0 is the mode's own default, as on the other tabs. On Xbox Series that is Share. */
-export const XS_QAM_ACTIONS = ['Default (per-mode)', ...XS_ACTIONS.slice(1)];
 
 export const XS_GYRO_MODES = [
 	'Off',
@@ -195,6 +222,14 @@ export interface XsGyroSample {
 	button: boolean;
 }
 
+/** Which firmware image a board runs (build_stamp.hpp). */
+export interface XsStamp {
+	/** Equal ids mean the same firmware. */
+	id: number;
+	/** Unix time of the build. */
+	time: number;
+}
+
 export interface XsReply {
 	version: number;
 	/** The setting bytes, or null when the table is another version (field numbers differ). */
@@ -224,6 +259,8 @@ export interface XsReply {
 	console: { configured: boolean; suspended: boolean; packets: number; authDone: boolean } | null;
 	/** Settings profile in use; null on firmware without profiles. */
 	profile: { active: number; count: number } | null;
+	/** The images the boards run; null on firmware that does not say. */
+	builds: { nrf52840: XsStamp | null; rp2040: XsStamp | null };
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -265,6 +302,7 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 		gyro: null,
 		console: null,
 		profile: null,
+		builds: { nrf52840: null, rp2040: null },
 	};
 	if (p.length < d + 10) return out;
 	const flags = p[d + 1];
@@ -314,6 +352,10 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 		};
 	}
 	if (p.length >= d + 52) out.profile = { active: p[d + 50], count: p[d + 51] };
+	if (p.length >= d + 68) {
+		const stamp = (o: number) => (u32(p, o) ? { id: u32(p, o), time: u32(p, o + 4) } : null);
+		out.builds = { nrf52840: stamp(d + 52), rp2040: stamp(d + 60) };
+	}
 	return out;
 }
 
@@ -454,7 +496,7 @@ export class GyroSim {
 		if (!this.active || !this.calibrated) {
 			this.vx = this.vy = 0;
 		} else {
-			const pitch = -(raw[0] - this.bias[0]) / COUNTS_PER_DPS;
+			const pitch = (raw[0] - this.bias[0]) / COUNTS_PER_DPS;
 			const roll = (raw[1] - this.bias[1]) / COUNTS_PER_DPS;
 			const yaw = (raw[2] - this.bias[2]) / COUNTS_PER_DPS;
 			let x = -(c.roll ? roll : yaw);

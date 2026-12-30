@@ -27,8 +27,8 @@ void test_defaults_match_previous_gyro()
 	CHECK_EQ(XsSettings::defaults().v[XsPadHaptics], 1);
 	CHECK_EQ(XsSettings::defaults().v[XsLedBright], 0);
 	CHECK_EQ(XsSettings::defaults().v[XsSteamRumble], 1);
-	CHECK_EQ(XsSettings::defaults().v[XsPadMouseSpeed], 100);
-	CHECK(m.pad_mouse_full_mm_s == 150.0f);
+	CHECK(m.pad_mouse_div == 64.0f);
+	CHECK(m.pad_mouse_friction > 0.93f && m.pad_mouse_friction < 0.95f);
 	CHECK(m.pad_mouse_deadzone_offset > 0.19f &&
 	      m.pad_mouse_deadzone_offset < 0.21f);
 }
@@ -68,6 +68,12 @@ void test_new_fields_default_to_no_change()
 	XsSettings s = XsSettings::defaults();
 	s.set(XsGyroButton, 99);
 	CHECK_EQ(s.mapper().gyro_button, (uint32_t)RPadClick);
+	for (uint32_t to : m.remap)
+		CHECK_EQ(to, 0u);
+	s.set(XsRemapFirst + RemapLT, ActShare);
+	s.set(XsRemapFirst + RemapRT, 200);
+	CHECK_EQ(s.mapper().remap[RemapLT], (uint32_t)XboxShare);
+	CHECK_EQ(s.mapper().remap[RemapRT], kRemapNothing);
 	s.set(XsZoneLeft, ActRT);
 	CHECK_EQ(s.mapper().left_pad_zone[3], (uint32_t)XboxRT);
 	s.set(XsRightTriggerFull, 0);

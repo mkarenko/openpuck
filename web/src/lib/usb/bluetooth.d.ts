@@ -29,6 +29,8 @@ interface BTDevice {
 	readonly gatt?: BTServer;
 	readonly watchingAdvertisements?: boolean;
 	/** Only with chrome://flags/#enable-experimental-web-platform-features. */
+	/** Gives the grant back; the picker is needed again afterwards. */
+	forget?(): Promise<void>;
 	watchAdvertisements?(options?: { signal?: AbortSignal }): Promise<void>;
 	addEventListener(type: 'gattserverdisconnected' | 'advertisementreceived', listener: (ev: Event) => void): void;
 	removeEventListener(type: 'gattserverdisconnected' | 'advertisementreceived', listener: (ev: Event) => void): void;
@@ -41,6 +43,8 @@ interface BTRequestOptions {
 
 interface BT {
 	requestDevice(options?: BTRequestOptions): Promise<BTDevice>;
+	/** Devices this origin was already granted; behind a flag, like watchAdvertisements. */
+	getDevices?(): Promise<BTDevice[]>;
 }
 
 interface Navigator {

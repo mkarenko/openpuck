@@ -30,7 +30,9 @@ enum XsAction : uint8_t {
 	ActShare,
 	ActLT,
 	ActRT,
-	ActCount
+	ActCount,
+	// XsRemapFirst fields only, where ActNone keeps the button's own function
+	ActNothing = 63,
 };
 
 enum XsPadBits : uint8_t {
@@ -63,7 +65,7 @@ enum XsField : uint8_t {
 	XsPadHaptics, // 0/1: the controller's own trackpad ticks
 	XsLedBright, // 0 controller default, 1..100 percent
 	XsSteamRumble, // 0/1: console rumble on the Steam Controller
-	XsPadMouseSpeed, // 10..200 percent
+	XsPadMouseSpeed, // no longer used, XsPadMouseDiv replaced it
 	XsPadMouseDeadzone, // 0..60 percent
 	XsLeftPadClick, // 20: XsAction
 	XsRightPadClick,
@@ -84,8 +86,15 @@ enum XsField : uint8_t {
 	XsRightTriggerStart,
 	XsRightTriggerFull,
 	XsProfileChord, // 0/1: QAM + D-pad picks a profile
-	XsBattery, // 0/1: tell the console the Steam Controller's battery level
-	XsFieldCount
+	// Tell the console the Steam Controller's battery level: 0 no, 1 as a
+	// rechargeable pack, 2 as plain cells
+	XsBattery,
+	// 0..99: percent of the swipe speed kept every 4 ms, like the trackpad mouse
+	XsPadMouseGlide,
+	XsPadMouseDiv, // 40: 4..200, the trackpad mouse's divisor: lower = faster
+	// 41..57: XsAction or ActNothing for each RemapButton
+	XsRemapFirst,
+	XsFieldCount = XsRemapFirst + RemapCount
 };
 
 // Version 1 tables carried keyboard and mouse fields in the middle and are not read. New fields

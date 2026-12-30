@@ -10,6 +10,9 @@
    actually flips the whole system -- components in portals included. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Room for a bar that stays in view; a phone on its side has none. */
+@custom-variant tall (@media (height >= 500px));
+
 @theme {
 	--font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
@@ -32,9 +35,88 @@
    repeat(auto-fit, minmax(N, 1fr)) is not spelled out as an arbitrary property
    at every call site. */
 @utility autofit-* {
-	grid-template-columns: repeat(auto-fit, minmax(--value([*]), 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, --value([*])), 1fr));
 }
 
 @utility autofill-* {
-	grid-template-columns: repeat(auto-fill, minmax(--value([*]), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, --value([*])), 1fr));
+}
+
+/* The label in front of a select or a slider. */
+@utility field-label {
+	flex-shrink: 0;
+	width: 11rem;
+	@media (width < 40rem) {
+		width: 44%;
+	}
+}
+
+/* Label, range input, value. A phone gives the slider a line of its own: next
+   to its label it would be too short to hit a value with a finger. */
+@utility slider-row {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	@media (width < 40rem) {
+		flex-wrap: wrap;
+		row-gap: 0;
+		& > :first-child {
+			flex: 1;
+		}
+		& > input {
+			order: 1;
+			flex: 1 0 100%;
+			height: 2.25rem;
+		}
+	}
+}
+
+/* Tabs that wrap on a wide screen and scroll sideways on a phone. */
+@utility chip-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+	@media (width < 40rem) {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: none;
+		margin-inline: -1rem;
+		padding-inline: 1rem;
+	}
+}
+
+/* Finger-sized targets. */
+@media (pointer: coarse) {
+	.btn,
+	.btn-icon,
+	.select {
+		min-height: 2.75rem;
+	}
+	.btn-icon {
+		min-width: 2.75rem;
+	}
+	.btn-sm {
+		min-height: 2.5rem;
+	}
+}
+
+/* The floating panels (logs, capture, trail) are placed by inline styles that
+   suit a desktop; on a phone they dock above the bottom bar. */
+@media (width < 40rem) {
+	[data-scope='floating-panel'][data-part='positioner'] {
+		inset: auto 0 calc(3.75rem + env(safe-area-inset-bottom)) 0 !important;
+	}
+	[data-scope='floating-panel'][data-part='content'] {
+		width: 100% !important;
+	}
+	[data-scope='floating-panel'][data-part='content']:not([data-minimized]) {
+		height: 50dvh !important;
+	}
+	[data-scope='floating-panel'][data-part='stage-trigger'],
+	[data-scope='floating-panel'][data-part='resize-trigger'] {
+		display: none;
+	}
+	[data-scope='floating-panel'][data-part='close-trigger'] {
+		padding: 0.5rem 0.75rem;
+	}
 }

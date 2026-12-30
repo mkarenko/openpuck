@@ -166,7 +166,10 @@
 							{#if Icon}<Icon size={15} />{:else}<CircleAlertIcon size={15} />{/if}
 						</span>
 
-						<span class="w-56 shrink-0 truncate text-sm" class:text-app-faint={!describeTrigger(b)}>
+						<span
+							class="min-w-0 flex-1 text-sm sm:w-56 sm:flex-none sm:truncate"
+							class:text-app-faint={!describeTrigger(b)}
+						>
 							{describeTrigger(b) || 'no trigger'}
 						</span>
 

@@ -100,20 +100,25 @@ class FakePuck {
 
 const blobFrame = (len = 200) => [0xa5, len, ...Array.from({ length: len }, (_, i) => (i * 7) & 0xff)];
 
+const X = { id: 'x', name: 'OpenPuck 1A2B' };
+
 describe('BleTransport', () => {
 	let puck: FakePuck;
 	let t: BleTransportT;
 	let opened: string[];
 	let gone: number;
 	let errors: string[];
+	/** What the browser's getDevices() returns. */
+	let listed: FakePuck['device'][];
 
 	beforeEach(async () => {
 		puck = new FakePuck();
+		listed = [puck.device];
 		opened = [];
 		gone = 0;
 		errors = [];
 		vi.stubGlobal('navigator', {
-			bluetooth: { requestDevice: async () => puck.device },
+			bluetooth: { requestDevice: async () => puck.device, getDevices: async () => listed },
 		});
 		vi.resetModules();
 		const { BleTransport } = await import('../transport');
@@ -246,11 +251,36 @@ describe('BleTransport', () => {
 		expect(opened).toEqual(['OpenPuck 1A2B', 'OpenPuck 1A2B']);
 	});
 
-	it('connects as soon as the rebooted puck is heard', async () => {
+	it('resumes a remembered puck with no picker, however long it takes', async () => {
 		vi.useFakeTimers();
-		await t.connect();
+		puck.inRange = false;
+		await t.resume(X, () => {});
+		await vi.advanceTimersByTimeAsync(300_000);
+		expect(t.connected).toBe(false);
+		expect(errors).toEqual([]);
+
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(1600);
+		expect(t.connected).toBe(true);
+	});
+
+	it('keeps looking past the reconnect deadline after resume()', async () => {
+		vi.useFakeTimers();
+		await t.resume(X, () => {});
+		await vi.advanceTimersByTimeAsync(10);
+		expect(t.connected).toBe(true);
 		puck.inRange = false;
 		puck.drop();
+		await vi.advanceTimersByTimeAsync(300_000);
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(1600);
+		expect(t.connected).toBe(true);
+	});
+
+	it('connects as soon as the puck is heard', async () => {
+		vi.useFakeTimers();
+		puck.inRange = false;
+		await t.resume(X, () => {});
 		await vi.advanceTimersByTimeAsync(100);
 		puck.inRange = true;
 		puck.advertise();
@@ -260,15 +290,63 @@ describe('BleTransport', () => {
 
 	it('never scans while connecting, nor once connected', async () => {
 		vi.useFakeTimers();
-		await t.connect();
 		puck.inRange = false;
-		puck.drop();
+		await t.resume(X, () => {});
 		await vi.advanceTimersByTimeAsync(5000);
 		puck.inRange = true;
 		await vi.advanceTimersByTimeAsync(1600);
 		expect(t.connected).toBe(true);
 		expect(puck.scannedIntoConnect).toBe(false);
 		expect(puck.scanning).toBe(false);
+	});
+
+	it('waits for a puck the browser does not list yet', async () => {
+		vi.useFakeTimers();
+		listed = [];
+		const seen: boolean[] = [];
+		void t.resume(X, (d) => void seen.push(!!d));
+		await vi.advanceTimersByTimeAsync(3100);
+		expect(seen).toEqual([false, false]);
+		listed = [puck.device];
+		await vi.advanceTimersByTimeAsync(3100);
+		expect(seen.at(-1)).toBe(true);
+		expect(t.connected).toBe(true);
+	});
+
+	it('needs no listing for a puck picked on this page', async () => {
+		listed = [];
+		await t.connect();
+		t.close();
+		await t.resume(X, () => {});
+		await vi.waitFor(() => expect(t.connected).toBe(true));
+	});
+
+	it('finds the puck by name when the browser changed its id', async () => {
+		vi.useFakeTimers();
+		await t.resume({ id: 'old', name: 'OpenPuck 1A2B' }, () => {});
+		await vi.advanceTimersByTimeAsync(10);
+		expect(t.connected).toBe(true);
+	});
+
+	it('gives up on a connection attempt that never settles', async () => {
+		vi.useFakeTimers();
+		const connect = puck.device.gatt.connect;
+		puck.device.gatt.connect = () => new Promise(() => {});
+		await t.resume(X, () => {});
+		await vi.advanceTimersByTimeAsync(10_000);
+		puck.device.gatt.connect = connect;
+		await vi.advanceTimersByTimeAsync(12_000);
+		expect(t.connected).toBe(true);
+	});
+
+	it('stops looking on close()', async () => {
+		vi.useFakeTimers();
+		puck.inRange = false;
+		await t.resume(X, () => {});
+		t.close();
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(puck.connects).toBe(0);
 	});
 
 	it('still gets replies after the link dropped and came back', async () => {

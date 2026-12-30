@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { buildXsReply } from '../fixtures';
 import {
 	GyroSim,
 	XS_ACTIONS,
+	XS_FIELD,
 	XS_MOUSE_CHOICE,
 	XS_PAD,
 	XS_VERSION,
@@ -11,6 +13,7 @@ import {
 	parseXsReply,
 	shapeGyro,
 	xsHasExtras,
+	xsHasRemap,
 	xsPadChoice,
 	xsWithPadChoice,
 } from '../xs';
@@ -242,5 +245,17 @@ describe('profiles and the gyro button', () => {
 		expect(run(1, 1)).toEqual([true, false, true, false, true]);
 		expect(run(0, 2)).toEqual([false, true, true, false, false]);
 		expect(run(1, 2)).toEqual([true, false, false, true, true]);
+	});
+});
+
+describe('demo fixture', () => {
+	it('carries every settings field and a profile', () => {
+		const r = parseXsReply(buildXsReply());
+		expect(r?.values).toHaveLength(Math.max(...Object.values(XS_FIELD)) + 1);
+		expect(xsHasRemap(r!.values!)).toBe(true);
+		expect(xsHasRemap(r!.values!.slice(0, XS_FIELD.a))).toBe(false);
+		expect(r?.profile).toEqual({ active: 1, count: 4 });
+		expect(r?.console?.authDone).toBe(true);
+		expect(r?.padReady).toBe(true);
 	});
 });

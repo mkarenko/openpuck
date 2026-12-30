@@ -85,7 +85,7 @@
 		{/snippet}
 
 		<div class="flex items-center gap-2">
-			<span class="w-32 shrink-0 text-sm">Gyro mapping</span>
+			<span class="field-label sm:w-32 text-sm">Gyro mapping</span>
 			<select
 				class="select flex-1 text-sm"
 				value={status?.gyroLegacy ? 1 : 0}
@@ -115,7 +115,7 @@
 		{/snippet}
 
 		<div class="mb-2 flex items-center gap-2">
-			<span class="w-32 shrink-0 text-sm">Style</span>
+			<span class="field-label sm:w-32 text-sm">Style</span>
 			<select
 				class="select flex-1 text-sm"
 				value={status?.rumbleShaping.style ?? 0}
@@ -130,7 +130,7 @@
 		</div>
 
 		<div class="mb-3 flex items-center gap-2">
-			<span class="w-32 shrink-0 text-sm">Strength</span>
+			<span class="field-label sm:w-32 text-sm">Strength</span>
 			<select
 				class="select flex-1 text-sm"
 				value={nearestScale}

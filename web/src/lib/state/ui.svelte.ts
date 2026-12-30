@@ -77,10 +77,36 @@ export function sectionsFor(link: { isDongle: boolean; hideUsbOnly: boolean }): 
 	);
 }
 
+/** What a phone's bottom bar shows first; the rest is behind "More". */
+const BOTTOM_FIRST: SectionId[] = ['overview', 'mapping', 'modes', 'feel'];
+
+/** Splits the sections between the bottom bar (four at most) and its "More" sheet. */
+export function bottomNav(link: { isDongle: boolean; hideUsbOnly: boolean }): {
+	main: SectionDef[];
+	more: SectionDef[];
+} {
+	const all = sectionsFor(link);
+	const first = BOTTOM_FIRST.flatMap((id) => all.filter((s) => s.id === id));
+	const ordered = [...first, ...all.filter((s) => !first.includes(s))];
+	return { main: ordered.slice(0, 4), more: ordered.slice(4) };
+}
+
 function sectionFromHash(): SectionId {
 	if (typeof location === 'undefined') return 'overview';
 	const h = location.hash.replace(/^#/, '');
+	// XS firmware lives among the Xbox Series settings; App opens that tab.
+	if (h === 'flash') return 'mapping';
 	return SECTION_IDS.has(h) ? (h as SectionId) : 'overview';
+}
+
+const MONITOR_KEY = 'openpuck.monitorCollapsed';
+
+function readStored(key: string): boolean {
+	try {
+		return localStorage.getItem(key) === '1';
+	} catch {
+		return false;
+	}
 }
 
 class UiState {
@@ -92,6 +118,19 @@ class UiState {
 	/** Collapses the rail to icons; also forced by the <1280px breakpoint. */
 	railCollapsed = $state(false);
 	monitorOpen = $state(true);
+	/** Folds the link status column at the right into a strip. */
+	monitorCollapsed = $state(readStored(MONITOR_KEY));
+	/** The sheet behind "More" in the bottom bar. */
+	moreOpen = $state(false);
+
+	toggleMonitor() {
+		this.monitorCollapsed = !this.monitorCollapsed;
+		try {
+			localStorage.setItem(MONITOR_KEY, this.monitorCollapsed ? '1' : '0');
+		} catch {
+			// Private windows can refuse storage; it still folds for this visit.
+		}
+	}
 
 	go(id: SectionId) {
 		this.section = id;

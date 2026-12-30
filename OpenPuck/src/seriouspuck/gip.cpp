@@ -26,6 +26,12 @@ constexpr uint8_t kGuideTries = 5;
 constexpr uint32_t kHostReportIntervalMs = 15;
 constexpr uint32_t kHostAnnounceTimeoutMs = 250;
 constexpr uint32_t kPadResetTimeoutMs = 3000;
+// Long enough for the reset at standby, which lights it again.
+constexpr uint32_t kPadDarkDelayMs = 5000;
+// The console may still send something while it shuts down.
+constexpr uint32_t kConsoleOffQuietMs = 2000;
+// The port stays suspended until a console that was woken has booted.
+constexpr uint32_t kConsoleBootMs = 30000;
 // A console that does enumerate again after standby has done so by then.
 constexpr uint32_t kReopenTimeoutMs = 3000;
 constexpr uint32_t kAuthTimeoutMs = 15000;
@@ -131,15 +137,18 @@ template <typename Queue> void push_ack(Queue &q, XGIPProtocol &x)
 
 // ---------------------------------------------------------------- GipDevice
 
-uint8_t gip_status(uint8_t percent, bool charging)
+uint8_t gip_status(uint8_t percent, bool charging, bool cells)
 {
-	constexpr uint8_t kRechargeable = 2u << 2, kCharging = 1u << 4;
+	constexpr uint8_t kCells = 1u << 2, kRechargeable = 2u << 2,
+			  kCharging = 1u << 4;
 	if (!percent)
 		return kStatusNoBattery;
 	const uint8_t level = percent <= 10 ? 0 :
 			      percent <= 35 ? 1 :
 			      percent <= 70 ? 2 :
 					      3;
+	if (cells)
+		return kStatusNoBattery | kCells | level;
 	return kStatusNoBattery | kRechargeable | level |
 	       (charging ? kCharging : 0);
 }
@@ -628,6 +637,46 @@ PadRestart::Step PadRestart::take(uint32_t now_ms)
 	waiting_ = true;
 	reset_ms_ = now_ms;
 	return Step::Reset;
+}
+
+void PadLight::power_off(uint32_t now_ms)
+{
+	off_ = true;
+	off_ms_ = now_ms;
+	waking_ = false;
+}
+
+void PadLight::waking(uint32_t now_ms)
+{
+	off_ = false;
+	waking_ = true;
+	waking_ms_ = now_ms;
+}
+
+void PadLight::console_packet(uint32_t now_ms)
+{
+	if (now_ms - off_ms_ > kConsoleOffQuietMs)
+		off_ = false;
+}
+
+void PadLight::opened()
+{
+	off_ = false;
+}
+
+bool PadLight::dark(uint32_t now_ms, bool suspended)
+{
+	if (waking_ && now_ms - waking_ms_ > kConsoleBootMs)
+		waking_ = false;
+	if (waking_ || !(suspended || off_)) {
+		gone_ = false;
+		return false;
+	}
+	if (!gone_) {
+		gone_ = true;
+		gone_ms_ = now_ms;
+	}
+	return now_ms - gone_ms_ >= kPadDarkDelayMs;
 }
 
 void SessionGuard::opened(uint32_t now_ms)

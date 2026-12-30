@@ -39,6 +39,10 @@ static void load(uint8_t profile)
 		const int n = hdr[1] < sp::XsFieldCount ? hdr[1] :
 							  sp::XsFieldCount;
 		f.read(cfg.v, n);
+		// Firmware without the remap fields had the gyro's vertical
+		// direction the wrong way round, and this bit was the cure.
+		if (n <= sp::XsRemapFirst)
+			cfg.v[sp::XsGyroInvert] &= ~2u;
 		cfg.sanitize();
 	}
 	f.close();

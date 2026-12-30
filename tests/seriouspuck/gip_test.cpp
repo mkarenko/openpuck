@@ -292,6 +292,8 @@ void test_announce_repeats_until_answered()
 
 void test_battery_status()
 {
+	CHECK_EQ(gip_status(79, false, true), 0x87);
+	CHECK_EQ(gip_status(5, true, true), 0x84);
 	CHECK_EQ(gip_status(0, true), 0x80); // unknown
 	CHECK_EQ(gip_status(5, false), 0x88);
 	CHECK_EQ(gip_status(50, false), 0x8A);
@@ -326,6 +328,37 @@ void test_pad_reset_at_standby()
 	CHECK(r.take(2000) == PadRestart::Step::None);
 	r.console_opened(); // already fresh: the console need not wait
 	CHECK(r.take(9000) == PadRestart::Step::None);
+}
+
+void test_pad_light()
+{
+	PadLight s;
+	CHECK(!s.dark(0, false));
+	// The console suspends the port.
+	CHECK(!s.dark(1000, true));
+	CHECK(!s.dark(5900, true));
+	CHECK(s.dark(6000, true));
+	// Woken by us: the port stays suspended while the console boots.
+	s.waking(10000);
+	CHECK(!s.dark(10000, true));
+	CHECK(!s.dark(39000, true));
+	// It never started.
+	CHECK(!s.dark(41000, true));
+	CHECK(s.dark(46000, true));
+	// Started without us.
+	CHECK(!s.dark(50000, false));
+
+	// The console keeps the port running in standby.
+	s.power_off(60000);
+	s.console_packet(60500);
+	CHECK(!s.dark(60500, false));
+	CHECK(s.dark(65500, false));
+	s.console_packet(70000);
+	CHECK(!s.dark(70000, false));
+	s.power_off(80000);
+	CHECK(!s.dark(80000, false));
+	s.opened();
+	CHECK(!s.dark(90000, false));
 }
 
 void test_quiesce_stops_rumble()
@@ -687,6 +720,7 @@ int main()
 	test_quiesce_stops_rumble();
 	test_battery_status();
 	test_pad_reset_at_standby();
+	test_pad_light();
 	test_announce_repeats_until_answered();
 	test_reconnect_when_pad_arrives_late();
 	test_power_off();

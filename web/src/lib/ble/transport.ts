@@ -47,8 +47,14 @@ const ACC_MAX = 8192;
 const RECONNECT_FOR_MS = 60_000;
 /** Pause between connection attempts; an advertisement cuts it short. */
 const RETRY_MS = 1500;
+/** Pause between looks at the browser's list of granted devices. */
+const LIST_RETRY_MS = 3000;
+/** connect() has no deadline of its own and can stay pending for good. */
+const CONNECT_TIMEOUT_MS = 20_000;
 
 export const bleSupported = typeof navigator !== 'undefined' && !!navigator.bluetooth;
+/** Whether the browser can hand back a puck picked earlier, without the picker. */
+export const bleCanRemember = bleSupported && !!navigator.bluetooth!.getDevices;
 
 export class BleTransport implements PuckTransport {
 	private dev: BTDevice | null = null;
@@ -65,6 +71,10 @@ export class BleTransport implements PuckTransport {
 	private writing: Promise<void> = Promise.resolve();
 	/** Bumped by close() so a reconnect loop from an older session stops. */
 	private session = 0;
+	/** Look for the puck until close(), not just for RECONNECT_FOR_MS. */
+	keepTrying = false;
+	/** Devices from the picker; these stay usable for the life of the page. */
+	private picked = new Map<string, BTDevice>();
 	/** Why the last connect() failed; '' when it worked or the picker was dismissed. */
 	problem = '';
 
@@ -75,6 +85,11 @@ export class BleTransport implements PuckTransport {
 
 	get connected() {
 		return this.rx !== null;
+	}
+
+	/** The puck this transport is on, or is looking for. */
+	get device(): BTDevice | null {
+		return this.dev;
 	}
 
 	/** Show the browser's Bluetooth picker, filtered to pucks with the console on. */
@@ -95,21 +110,75 @@ export class BleTransport implements PuckTransport {
 			const { name, message } = e as Error;
 			if (name === 'NotFoundError' && /cancel/i.test(message)) return false;
 			this.problem = /disabled/i.test(message)
-				? 'This browser has Web Bluetooth switched off. Use Chrome or Edge, or in Brave turn on “Web Bluetooth API” in brave://flags.'
+				? 'This browser has Web Bluetooth switched off. In Brave turn on “Web Bluetooth API” in brave://flags; on Linux every browser also needs “Experimental Web Platform features”. The XS firmware tab lists the addresses.'
 				: message;
 			this.log.error(`bluetooth: ${message}`);
 			return false;
 		}
-		this.dev = d;
-		d.addEventListener('gattserverdisconnected', this.onDisconnect);
+		this.picked.set(d.id, d);
+		this.adopt(d);
 		const ok = await this.open();
 		if (!ok) this.close();
 		return ok;
 	}
 
+	private adopt(d: BTDevice) {
+		this.dev = d;
+		d.addEventListener('gattserverdisconnected', this.onDisconnect);
+	}
+
+	/**
+	 * Go after a puck picked earlier, with no picker, until it answers or
+	 * close() is called. `onListed(null)` means the browser does not list it:
+	 * either the grant is gone, or Chromium runs without its "new permissions
+	 * backend" flag and lists only what the system's Bluetooth sees right now.
+	 * The two look the same from here, so keep asking. Without that flag the id
+	 * is a new one after every browser start, hence the look at the name.
+	 */
+	async resume(want: { id: string; name: string }, onListed: (d: BTDevice | null) => void) {
+		this.close();
+		const session = this.session;
+		for (;;) {
+			let d = this.picked.get(want.id);
+			if (!d) {
+				const listed = (await navigator.bluetooth?.getDevices?.().catch(() => [])) ?? [];
+				d = listed.find((x) => x.id === want.id) ?? listed.find((x) => x.name === want.name);
+			}
+			if (this.session !== session) return;
+			onListed(d ?? null);
+			if (d) {
+				this.keepTrying = true;
+				this.adopt(d);
+				void this.reconnect(session, 0);
+				return;
+			}
+			await new Promise((r) => setTimeout(r, LIST_RETRY_MS));
+			if (this.session !== session) return;
+		}
+	}
+
+	private async link(d: BTDevice): Promise<BTServer> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				d.gatt!.connect(),
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						// Also ends the attempt inside the browser.
+						d.gatt!.disconnect();
+						reject(new Error('the puck does not answer'));
+					}, CONNECT_TIMEOUT_MS);
+				}),
+			]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	/** Drop the link and forget the device; no reconnect follows. */
 	close() {
 		this.session++;
+		this.keepTrying = false;
 		const d = this.dev;
 		this.dev = null;
 		this.unlink();
@@ -127,7 +196,7 @@ export class BleTransport implements PuckTransport {
 		const d = this.dev;
 		if (!d?.gatt) return false;
 		try {
-			const server = await d.gatt.connect();
+			const server = await this.link(d);
 			const svc = await server.getPrimaryService(BLE_SERVICE);
 			const tx = await svc.getCharacteristic(CHAR_TX);
 			const rx = await svc.getCharacteristic(CHAR_RX);
@@ -192,17 +261,17 @@ export class BleTransport implements PuckTransport {
 	 * advertising again a few seconds later. The granted device object stays
 	 * valid for the life of the page, so no picker is needed to get back.
 	 */
-	private async reconnect(session: number) {
+	private async reconnect(session: number, firstWait = RETRY_MS) {
 		const deadline = Date.now() + RECONNECT_FOR_MS;
 		const live = () => this.session === session && !!this.dev && !this.rx;
-		while (live() && Date.now() < deadline) {
-			await this.nextAttempt(this.dev!, RETRY_MS);
+		for (let wait = firstWait; live() && (this.keepTrying || Date.now() < deadline); wait = RETRY_MS) {
+			if (wait) await this.nextAttempt(this.dev!, wait);
 			if (!live()) return;
 			const d = this.dev!;
 			try {
 				// Quiet probe: open() logs its own failures, which would fill the
 				// log with one line per attempt while the puck is still booting.
-				await d.gatt?.connect();
+				await this.link(d);
 			} catch {
 				continue;
 			}

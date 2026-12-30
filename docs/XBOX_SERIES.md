@@ -127,9 +127,10 @@ USB-only, because the Bluetooth link has no authentication.
   controller (off by default), LED brightness.
 - **Trackpad → stick**: each trackpad off (default), left stick or right stick;
   the left one can also be the D-pad (touch), four-way or eight-way.
-- **Right stick (mouse-like)** for the right trackpad: the stick follows the
-  speed of the finger instead of its position, with its own sensitivity and
-  dead-zone offset. A real USB mouse next to the controller is not offered: the
+- **Mouse-like** for the right trackpad: the trackpad mouse of the other modes
+  with the camera for a cursor. **Sensitivity** (lower = faster) and **Glide /
+  friction** mean the same as in Feel, but are set per profile; the dead-zone
+  offset crosses the game's stick dead zone. A real USB mouse next to the controller is not offered: the
   console authenticated the controller but never polled the mouse interface,
   with device class 0xFF, 0x00 and 0xEF alike.
 - **Trackpad clicks**: any Xbox button for each trackpad, or the left one as four
@@ -138,8 +139,9 @@ USB-only, because the Bluetooth link has no authentication.
   held, pauses it while held, or toggles it. It no longer sends its own mapping.
 - **Sticks and triggers**: dead zone and curve per stick; start and full point per
   trigger, for a hair trigger.
-- **Battery** (off by default): sends the Steam Controller's battery level in the GIP
-  status message. Whether the console shows it for a wired controller is not known.
+- **Battery**: the console shows every wired controller as plugged in, an original
+  one with batteries included, so the panel offers no option for it. The panel
+  itself shows the Steam Controller's level.
 - **Profiles**: four independent sets of all the settings above. Hold QAM and press
   D-pad up, right, down or left for profile 1 to 4; the controller ticks the
   number. While this is on, a short QAM press is sent on release and a long one

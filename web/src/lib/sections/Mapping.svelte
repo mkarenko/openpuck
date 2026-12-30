@@ -40,6 +40,17 @@
 	const current = $derived(tab === null || tab === XS_TAB ? 0 : tab);
 	const shownTab = $derived(xsTab ? XS_TAB : current);
 
+	// On a phone the tabs scroll sideways and Xbox Series is the last one.
+	let tabBar = $state<HTMLElement | null>(null);
+	$effect(() => {
+		void shownTab;
+		// The tabs mark the selected one only after this effect has run.
+		const frame = requestAnimationFrame(() =>
+			tabBar?.querySelector('[aria-selected="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' }),
+		);
+		return () => cancelAnimationFrame(frame);
+	});
+
 	const cfg = $derived(status?.types[current]);
 	const def = $derived(TYPE_DEFS[current]);
 	const backOptions = $derived(targetOptions(def, true));
@@ -84,24 +95,26 @@
 		</InfoPopover>
 	{/snippet}
 
-	<Tabs value={String(shownTab)} onValueChange={(e) => (tab = Number(e.value))} class="mb-4">
-		<Tabs.List class="flex flex-wrap gap-1.5">
-			{#each tabs as name, et (name)}
-				<Tabs.Trigger
-					value={String(et)}
-					class="rounded-base flex items-center gap-1.5 border px-3 py-1.5 text-sm font-semibold transition-colors
+	<div bind:this={tabBar}>
+		<Tabs value={String(shownTab)} onValueChange={(e) => (tab = Number(e.value))} class="mb-4">
+			<Tabs.List class="chip-row">
+				{#each tabs as name, et (name)}
+					<Tabs.Trigger
+						value={String(et)}
+						class="rounded-base flex shrink-0 items-center gap-1.5 border px-3 py-1.5 text-sm font-semibold transition-colors
 						{shownTab === et
-						? 'border-primary-500 bg-primary-500/15 text-app-strong'
-						: 'border-app-line bg-app-well text-app-muted hover:border-primary-600'}"
-				>
-					{name}
-					{#if et === activeTab}
-						<span class="bg-success-500 size-1.5 shrink-0 rounded-full" title="Matches the current USB mode"></span>
-					{/if}
-				</Tabs.Trigger>
-			{/each}
-		</Tabs.List>
-	</Tabs>
+							? 'border-primary-500 bg-primary-500/15 text-app-strong'
+							: 'border-app-line bg-app-well text-app-muted hover:border-primary-600'}"
+					>
+						{name}
+						{#if et === activeTab}
+							<span class="bg-success-500 size-1.5 shrink-0 rounded-full" title="Matches the current USB mode"></span>
+						{/if}
+					</Tabs.Trigger>
+				{/each}
+			</Tabs.List>
+		</Tabs>
+	</div>
 
 	{#if xsTab}
 		<XsMapping />
@@ -117,7 +130,7 @@
 				<div class="text-app-muted text-[11px] font-semibold tracking-wider uppercase">Back paddles</div>
 				{#each BACK_LABELS as label, i (label)}
 					<label class="flex items-center gap-3">
-						<span class="w-44 shrink-0 text-sm">{label}</span>
+						<span class="field-label text-sm">{label}</span>
 						<select
 							class="select flex-1 text-sm"
 							value={cfg.back[i]}
@@ -131,7 +144,7 @@
 				{/each}
 
 				<label class="flex items-center gap-3">
-					<span class="w-44 shrink-0 text-sm">QAM (3 dots)</span>
+					<span class="field-label text-sm">QAM (3 dots)</span>
 					<select
 						class="select flex-1 text-sm"
 						value={cfg.qam}
@@ -151,8 +164,8 @@
 					<Toggle label={label as string} checked={!!on} onChange={(next) => set(off as number, next ? 1 : 0)} />
 				{/each}
 
-				<label class="flex items-center gap-3">
-					<span class="w-44 shrink-0 text-sm">LED brightness</span>
+				<label class="slider-row">
+					<span class="field-label text-sm">LED brightness</span>
 					<input
 						type="range"
 						min="0"
@@ -171,7 +184,7 @@
 				</div>
 				{#each PAD_STICK_LABELS as label, pad (label)}
 					<label class="flex items-center gap-3">
-						<span class="w-44 shrink-0 text-sm">{label}</span>
+						<span class="field-label text-sm">{label}</span>
 						<select
 							class="select flex-1 text-sm"
 							value={cfg.padStick[pad]}
@@ -274,17 +287,5 @@
 		</div>
 	{/if}
 </Panel>
-
-{#if xsTab}
-	<div class="mt-4">
-		{#await import('./XboxSeries.svelte')}
-			<p class="text-app-muted p-6 text-sm">Loading…</p>
-		{:then mod}
-			<mod.default />
-		{:catch err}
-			<p class="text-error-700-300 p-6 text-sm">Could not load these settings: {err.message}</p>
-		{/await}
-	</div>
-{/if}
 
 <ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />

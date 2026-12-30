@@ -46,6 +46,9 @@ static constexpr uint32_t kWakeUnlinkedMs = 1500;
 static constexpr uint32_t kWakeRetryMs = 1000;
 static constexpr uint8_t kWakeTries = 5;
 static constexpr unsigned long kHelloPeriodMs = 1000;
+// The bridge's start-up packets, the last of which light the controller, still
+// follow when it reports the controller ready.
+static constexpr unsigned long kPadLitMs = 500;
 
 // XIAO nRF52840 RGB LED, active low. OpenPuck's own status LED is on the Feather pins, so these
 // are free; on other boards they are unconnected pads.
@@ -55,6 +58,7 @@ static const uint32_t kLedBlue = NRF_GPIO_PIN_MAP(0, 6);
 
 static sp::GipDevice s_gip;
 static sp::PadRestart s_padRestart;
+static sp::PadLight s_padLight;
 static sp::SessionGuard s_session;
 static uint8_t s_reconnects = 0; // SessionGuard::Reason bits, since boot
 static sp::Mapper s_mapper;
@@ -321,6 +325,7 @@ static void xbDrain(void)
 		s_gip.reset(now);
 		s_padRestart.console_opened();
 		s_session.opened(now);
+		s_padLight.opened();
 		xsLog(XL_OPEN);
 	}
 	while (g_xb.tail != g_xb.head) {
@@ -328,6 +333,7 @@ static void xbDrain(void)
 		s_gip.on_console_packet(o.data, o.len);
 		s_consolePackets++;
 		s_session.console_packet(now);
+		s_padLight.console_packet(now);
 		if (o.data[0] == GIP_DEVICE_DESCRIPTOR ||
 		    xbone_is_auth_packet(o.data, o.len))
 			s_session.answered();
@@ -464,7 +470,7 @@ static sp::Input fromPuck(const PuckInput &in)
 bool xboneAimHeld(const PuckInput &in)
 {
 	return sp::aim_held(xsConfig().mapper(), steamButtons(in.buttons),
-			    (uint16_t)(in.lt * 257u));
+			    (uint16_t)(in.lt * 257u), (uint16_t)(in.rt * 257u));
 }
 
 bool xboneGyroButtonHeld(const PuckInput &in)
@@ -484,7 +490,7 @@ void XboneController::usbIdentity()
 	USBDevice.setVersion(0x0200);
 	USBDevice.setDeviceVersion(0x0101);
 	USBDevice.setManufacturerDescriptor("SeriousPuck");
-	USBDevice.setProductDescriptor("SeriousPuck (Xbox One)");
+	USBDevice.setProductDescriptor("Steam Controller XS Mode");
 	USBDevice.setConfigurationAttribute(0xA0);
 	USBDevice.setConfigurationMaxPower(500);
 	tusb_desc_device_t *device =
@@ -585,6 +591,7 @@ static void wakeTask(unsigned long now)
 		fired = true;
 		wakeTries = kWakeTries;
 		wakeMs = now;
+		s_padLight.waking(now);
 		xsLog(XL_WAKE, USBDevice.remoteWakeup() | 2);
 	} else if (wakeTries && now - wakeMs >= kWakeRetryMs) {
 		wakeTries--;
@@ -601,6 +608,7 @@ static void wakeTask(unsigned long now)
 		fired = true;
 		wakeTries = kWakeTries;
 		wakeMs = now;
+		s_padLight.waking(now);
 		xsLog(XL_WAKE, USBDevice.remoteWakeup());
 	}
 }
@@ -684,9 +692,11 @@ void XboneController::task()
 	tickTask(now);
 	const bool battery = xsConfig().v[sp::XsBattery] &&
 			     slotAlive(s_slot, now);
-	s_gip.set_status(battery ? sp::gip_status(g_battery[s_slot],
-						  g_batteryState[s_slot] == 2) :
-				   sp::kStatusNoBattery);
+	s_gip.set_status(
+		battery ? sp::gip_status(g_battery[s_slot],
+					 g_batteryState[s_slot] == 2,
+					 xsConfig().v[sp::XsBattery] == 2) :
+			  sp::kStatusNoBattery);
 	static bool wasSuspended = false;
 	const bool suspended = USBDevice.suspended();
 	if (suspended && !wasSuspended)
@@ -742,6 +752,7 @@ void XboneController::task()
 	// it suspends the port, hapticTask() switches the controllers off.
 	if (s_gip.take_power_off()) {
 		s_session.power_off(now);
+		s_padLight.power_off(now);
 		s_padRestart.console_gone();
 		s_powerOffMs = now;
 		if (g_suspendOff)
@@ -776,6 +787,24 @@ void XboneController::task()
 	const bool padReady = spLinkBridgeAlive() &&
 			      (s_hostFlags & sp::PadReady);
 	s_gip.set_pad_ready(padReady);
+	static bool padDark;
+	static unsigned long padReadyMs;
+	const bool dark = s_padLight.dark(now, suspended);
+	if (!padReady) {
+		padDark = false; // it starts lit
+		padReadyMs = now;
+	} else if (dark != padDark && now - padReadyMs >= kPadLitMs) {
+		const uint8_t *light = dark ? sp::kPadLightOff :
+					      sp::kPadLightOn;
+		sp::Packet p;
+		p.type = sp::MessageType::GipToPad;
+		p.gip.len = sizeof sp::kPadLightOff;
+		memcpy(p.gip.data, light, p.gip.len);
+		if (spLinkSend(p)) {
+			padDark = dark;
+			xsLog(XL_PAD_LIGHT, !dark);
+		}
+	}
 	s_authState = !spLinkBridgeAlive()   ? XB_AUTH_NO_BRIDGE :
 		      !padReady		     ? XB_AUTH_NO_PAD :
 		      s_gip.auth_completed() ? XB_AUTH_DONE :

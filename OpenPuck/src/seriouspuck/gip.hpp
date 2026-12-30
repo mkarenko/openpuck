@@ -79,8 +79,8 @@ struct GipRumble {
 // First byte of the status message (0x03) for a controller that is on:
 // bits 0-1 battery level, 2-3 battery type, 4-5 charging, 7 connected.
 constexpr uint8_t kStatusNoBattery = 0x80;
-// percent 0 = unknown
-uint8_t gip_status(uint8_t percent, bool charging);
+// percent 0 = unknown; cells = plain batteries instead of a rechargeable pack
+uint8_t gip_status(uint8_t percent, bool charging, bool cells = false);
 
 class GipDevice {
     public:
@@ -306,6 +306,28 @@ class PadRestart {
 	uint32_t reset_ms_ = 0;
 };
 
+// Decides when the real controller's light is off: while the console is. Only the
+// light, because a controller whose USB port is suspended switches off for good
+// and then takes a press of its own Guide button to start.
+class PadLight {
+    public:
+	void
+	power_off(uint32_t now_ms); // the console said it is going to standby
+	void waking(uint32_t now_ms); // we are starting the console
+	void console_packet(uint32_t now_ms);
+	void opened();
+	// Call every loop: whether the light should be off.
+	bool dark(uint32_t now_ms, bool suspended);
+
+    private:
+	bool off_ = false;
+	uint32_t off_ms_ = 0;
+	bool gone_ = false;
+	uint32_t gone_ms_ = 0;
+	bool waking_ = false;
+	uint32_t waking_ms_ = 0;
+};
+
 // Notices a console that lost its session with us without enumerating the device
 // again, for which only a USB reconnect helps:
 //  - after standby it may just resume the port, or never have suspended it, and
@@ -346,6 +368,10 @@ class SessionGuard {
 
 // GIP power mode command (0x05) "reset", mode 7 as Linux xone names it.
 constexpr uint8_t kPadReset[] = { 0x05, 0x20, 0x01, 0x01, 0x07 };
+
+// GIP LED command (0x0A): mode 0 = off, 1 = on, and the brightness.
+constexpr uint8_t kPadLightOff[] = { 0x0A, 0x20, 0x01, 0x03, 0x00, 0x00, 0x00 };
+constexpr uint8_t kPadLightOn[] = { 0x0A, 0x20, 0x01, 0x03, 0x00, 0x01, 0x14 };
 
 // Reads a controller's input report (GIP_INPUT_REPORT) into `out`; Guide is not part of it.
 // Returns false for any other packet.

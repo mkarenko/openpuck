@@ -73,10 +73,35 @@ struct TriggerShape {
 	uint16_t start = 0, full = 0xffff;
 };
 
+// The buttons with a function of their own on an Xbox controller, in the order
+// of MapperConfig::remap.
+enum RemapButton : uint8_t {
+	RemapA,
+	RemapB,
+	RemapX,
+	RemapY,
+	RemapLB,
+	RemapRB,
+	RemapL3,
+	RemapR3,
+	RemapMenu,
+	RemapView,
+	RemapDpadUp,
+	RemapDpadDown,
+	RemapDpadLeft,
+	RemapDpadRight,
+	RemapGuide,
+	RemapLT,
+	RemapRT,
+	RemapCount
+};
+// MapperConfig::remap value of a button that presses nothing.
+constexpr uint32_t kRemapNothing = 1u << 31;
+
 struct MapperConfig {
 	// Gyro -> right stick ("gyro as mouse"). The stick deflection follows the controller's
 	// rotation speed, so the camera turns with the controller. Sensor frame (OpenPuck): gz = yaw
-	// about the up axis, gy = roll about the forward axis, -gx = pitch about the right axis.
+	// about the up axis, gy = roll about the forward axis, gx = pitch about the right axis.
 	GyroMode gyro_mode = GyroMode::Off;
 	GyroAxis gyro_horizontal = GyroAxis::Yaw;
 	// rotation speed that gives full stick deflection
@@ -95,15 +120,22 @@ struct MapperConfig {
 	uint16_t aim_trigger_threshold = 0x4000;
 	// What a touched trackpad drives.
 	PadUse left_pad = PadUse::LeftStick, right_pad = PadUse::RightStick;
-	// PadUse::MouseStick: finger speed for full deflection, and the stick
-	// fraction added to cross the game's dead zone.
-	float pad_mouse_full_mm_s = 150.0f;
+	// PadUse::MouseStick: sensitivity divisor like g_mDiv of the trackpad mouse
+	// (lower = faster), and the stick fraction added to cross the game's dead
+	// zone.
+	float pad_mouse_div = 64.0f;
 	float pad_mouse_deadzone_offset = 0.2f;
+	// Share of the swipe speed kept every 4 ms, like g_mFric of the trackpad
+	// mouse: 0 = stop with the finger, 0.94 = fade with a time constant of 65 ms
+	float pad_mouse_friction = 0;
 	// Swaps A/B and X/Y of the face buttons; remapped buttons keep their target.
 	bool swap_ab_xy = false;
 	float left_pad_sensitivity = 1.0f, right_pad_sensitivity = 1.0f;
 	// Xbox buttons the four back paddles press (0 = unmapped).
 	uint32_t paddle_l4 = 0, paddle_l5 = 0, paddle_r4 = 0, paddle_r5 = 0;
+	// What the other buttons press instead of their own function (0 = keep it).
+	// A trigger sent to the other trigger stays analog.
+	uint32_t remap[RemapCount] = {};
 	// Same for the QAM (3 dots) button.
 	uint32_t qam = 0;
 	// Same for a pressed trackpad. With zones the left one is four buttons,
@@ -132,12 +164,12 @@ struct XboxState {
 // Combines two input sources: buttons are OR'ed, sticks added (clamped), triggers take the larger.
 XboxState combine(const XboxState &a, const XboxState &b);
 
-// Xbox buttons pressed through the remapped buttons (back paddles, QAM), including the virtual
-// XboxLT / XboxRT.
+// Xbox buttons pressed through the remapped buttons, including the virtual XboxLT / XboxRT.
 uint32_t remapped_buttons(const MapperConfig &config, uint32_t steam_buttons);
 
-// LT counts as held for GyroMode::AimTrigger, whether pulled or pressed by a remapped button.
-bool aim_held(const MapperConfig &config, uint32_t steam_buttons, uint16_t lt);
+// The console sees LT held (GyroMode::AimTrigger), whichever trigger or button does it.
+bool aim_held(const MapperConfig &config, uint32_t steam_buttons, uint16_t lt,
+	      uint16_t rt);
 
 // Translates Steam Controller button bits to the Xbox mask (paddles excluded).
 uint32_t translate_buttons(uint32_t steam_buttons);
@@ -205,6 +237,8 @@ class Mapper {
 	uint32_t mapped_ = 0; // Xbox buttons pressed through remapped ones
 	uint8_t zone_ = 0; // of the current left pad press
 	bool gyro_toggled_ = false;
+	// Triggers that press a button, held far enough: LT, RT
+	bool trigger_held_[2] = { false, false };
 
 	enum class Qam : uint8_t { Up, Undecided, Chord, Pressed, Tapped };
 	Qam qam_ = Qam::Up;
@@ -224,7 +258,10 @@ class Mapper {
 	bool pad_touching_ = false;
 	float pad_touch_us_ = 0;
 	float pad_anchor_x_ = 0, pad_anchor_y_ = 0;
-	float pad_vel_x_ = 0, pad_vel_y_ = 0; // smoothed, mm/s
+	float pad_glide_x_ = 0, pad_glide_y_ = 0; // pad counts per frame
+	// Cursor pixels the stick was too slow for.
+	float pad_owed_x_ = 0, pad_owed_y_ = 0;
+	float pad_vel_x_ = 0, pad_vel_y_ = 0; // cursor pixels/s
 };
 
 } // namespace seriouspuck

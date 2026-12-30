@@ -1,13 +1,22 @@
 <script lang="ts">
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
+	import ChevronsLeftIcon from '@lucide/svelte/icons/chevrons-left';
+	import ChevronsRightIcon from '@lucide/svelte/icons/chevrons-right';
 	import { device } from '$lib/state/device.svelte';
 	import { ui } from '$lib/state/ui.svelte';
 	import Stat from './Stat.svelte';
+
+	interface Props {
+		/** A card in the page instead of the column at its side. */
+		card?: boolean;
+	}
+	let { card = false }: Props = $props();
 
 	const status = $derived(device.status);
 	const slots = $derived(device.bondedSlots);
 	const slot = $derived(status?.slots[device.activeSlot] ?? null);
 	const stats = $derived(slot?.stats);
+	const folded = $derived(!card && ui.monitorCollapsed);
 </script>
 
 <!--
@@ -15,10 +24,45 @@
 	buried as the 4th of 12 cards. These six are the glanceable per-controller
 	readings; the deep global telemetry lives in Diagnostics.
 -->
-<aside class="border-app-line bg-app-chrome shrink-0 overflow-y-auto border-t p-3 lg:w-72 lg:border-t-0 lg:border-l">
-	<h2 class="text-app-muted mb-2 text-xs font-semibold tracking-[0.08em] uppercase">Link status</h2>
+<aside
+	class="border-app-line shrink-0 {card
+		? 'bg-app-card rounded-container border p-4 lg:hidden'
+		: 'bg-app-chrome hidden overflow-y-auto border-l lg:block ' + (folded ? 'w-14 p-2' : 'w-72 p-3')}"
+>
+	{#if folded}
+		<button
+			type="button"
+			onclick={() => ui.toggleMonitor()}
+			class="text-app-muted hover:text-app-strong rounded-base flex w-full flex-col items-center gap-2 py-2 text-xs"
+			aria-label="Show link status"
+			aria-expanded="false"
+			title="Show link status"
+		>
+			<ChevronsLeftIcon size={16} />
+			<span class="size-2 rounded-full {slot?.up ? 'bg-success-400' : 'bg-error-500'}"></span>
+			{#if slot?.up && slot.battery}<span class="tabular-nums">{slot.battery}%</span>{/if}
+		</button>
+	{:else}
+		<div class="mb-2 flex items-center justify-between">
+			<h2 class="text-app-muted text-xs font-semibold tracking-[0.08em] uppercase">Link status</h2>
+			{#if !card}
+				<button
+					type="button"
+					onclick={() => ui.toggleMonitor()}
+					class="text-app-muted hover:text-app-strong rounded-base -m-1 p-1"
+					aria-label="Hide link status"
+					aria-expanded="true"
+					title="Hide link status"
+				>
+					<ChevronsRightIcon size={16} />
+				</button>
+			{/if}
+		</div>
+	{/if}
 
-	{#if !status}
+	{#if folded}
+		<!-- Only the strip above. -->
+	{:else if !status}
 		<p class="text-app-muted text-sm">No device connected.</p>
 	{:else}
 		{#if slots.length > 1}

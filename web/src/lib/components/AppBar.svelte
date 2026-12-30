@@ -3,11 +3,11 @@
 	import BombIcon from '@lucide/svelte/icons/bomb';
 	import CableIcon from '@lucide/svelte/icons/cable';
 	import CheckIcon from '@lucide/svelte/icons/check';
+	import BatteryIcon from '@lucide/svelte/icons/battery-medium';
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import EraserIcon from '@lucide/svelte/icons/eraser';
 	import HardDriveDownloadIcon from '@lucide/svelte/icons/hard-drive-download';
 	import HistoryIcon from '@lucide/svelte/icons/history';
-	import MenuIcon from '@lucide/svelte/icons/menu';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import PanelsTopLeftIcon from '@lucide/svelte/icons/panels-top-left';
 	import PlugZapIcon from '@lucide/svelte/icons/plug-zap';
@@ -17,11 +17,13 @@
 	import { Menu, Portal } from '@skeletonlabs/skeleton-svelte';
 	import type { Component } from 'svelte';
 	import { bleSupported, device, usbSupported } from '$lib/state/device.svelte';
-	import { sectionsFor, ui } from '$lib/state/ui.svelte';
+	import { SECTIONS, ui } from '$lib/state/ui.svelte';
 	import { panels, type PanelId } from '$lib/state/panels.svelte';
 	import { theme } from '$lib/state/theme.svelte';
 	import { DEBUG_CDC_FIELD, FACTORY_ERASE_CMD, OP, WIPE_BOARD_CMD } from '$lib/protocol/fields';
 	import { logs } from '$lib/state/log.svelte';
+	import { betaConfirm } from '$lib/components/betaGate';
+	import MoreSheet from '$lib/components/MoreSheet.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 
 	const status = $derived(device.status);
@@ -32,6 +34,16 @@
 		connected: 'connected',
 		lost: 'device lost',
 	};
+
+	const sectionLabel = $derived(SECTIONS.find((s) => s.id === ui.section)?.label ?? 'OpenPuck');
+	const phoneStatus = $derived.by(() => {
+		if (!device.connected) return CONN_LABEL[device.conn];
+		const link = device.demo ? 'demo data' : device.overBle ? 'Bluetooth' : 'USB';
+		const what = device.isDongle ? 'ReversePuck' : status?.modeName;
+		return what ? `${link} · ${what}` : link;
+	});
+	const slot = $derived(status?.slots[device.activeSlot]);
+	const battery = $derived(device.connected && !device.isDongle && slot?.up ? slot.battery : 0);
 
 	let confirming = $state<ConfirmSpec | null>(null);
 
@@ -160,44 +172,34 @@
 </script>
 
 <header
-	class="border-app-line bg-app-chrome flex shrink-0 items-center gap-2 overflow-x-auto border-b px-3 py-2 whitespace-nowrap sm:gap-3 sm:px-4"
+	class="border-app-line bg-app-chrome flex shrink-0 items-center gap-2 overflow-x-auto border-b px-3 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 whitespace-nowrap sm:gap-3 sm:px-4"
 >
-	<!-- Below lg the layout stacks and the rail is hidden, so navigation lives
-	     here instead. -->
-	<Menu>
-		<Menu.Trigger class="btn preset-tonal-surface flex items-center gap-1 px-2 text-sm lg:hidden" aria-label="Sections">
-			<MenuIcon size={16} />
-			<ChevronDownIcon size={12} />
-		</Menu.Trigger>
-		<Portal>
-			<Menu.Positioner class="z-50">
-				<Menu.Content class="bg-app-card border-app-line rounded-container min-w-44 border p-1 shadow-xl">
-					{#each sectionsFor(device) as x (x.id)}
-						{@const Icon = x.icon}
-						<Menu.Item
-							value={x.id}
-							onclick={() => ui.go(x.id)}
-							class="rounded-base hover:bg-app-hover flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-sm
-								{ui.section === x.id ? 'text-primary-700-300' : ''}"
-						>
-							<Icon size={15} />
-							{x.label}
-						</Menu.Item>
-					{/each}
-				</Menu.Content>
-			</Menu.Positioner>
-		</Portal>
-	</Menu>
+	<!-- Below lg the bar is a title: navigation and the tools live in the bottom
+	     bar and its "More" sheet. -->
+	<div class="min-w-0 flex-1 lg:hidden">
+		<div class="truncate text-base leading-tight font-semibold">{sectionLabel}</div>
+		<div class="text-app-muted flex items-center gap-1.5 text-xs">
+			<span class="size-2 shrink-0 rounded-full {device.connected ? 'bg-success-500' : 'bg-error-500'}"></span>
+			<span class="truncate">{phoneStatus}</span>
+		</div>
+	</div>
+	{#if battery}
+		<span class="text-app-muted flex shrink-0 items-center gap-1 text-xs tabular-nums lg:hidden">
+			<BatteryIcon size={16} />{battery}%
+		</span>
+	{/if}
 
-	<span class="shrink-0 font-bold tracking-tight">OpenPuck</span>
+	<span class="hidden shrink-0 font-bold tracking-tight lg:inline">OpenPuck</span>
 
 	{#if device.demo}
-		<span class="bg-warning-100-900 text-warning-700-300 shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold">
-			demo data<span class="hidden sm:inline">&nbsp;— no device</span>
+		<span
+			class="bg-warning-100-900 text-warning-700-300 hidden shrink-0 rounded-full lg:inline px-2 py-0.5 text-xs font-semibold"
+		>
+			demo data — no device
 		</span>
 	{:else}
 		<span
-			class="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold
+			class="hidden shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold lg:inline
 			{device.connected ? 'bg-success-100-900 text-success-700-300' : 'bg-error-100-900 text-error-700-300'}"
 		>
 			{CONN_LABEL[device.conn]}{device.overBle ? ' · Bluetooth' : ''}
@@ -205,23 +207,23 @@
 	{/if}
 
 	{#if device.isDongle}
-		<span class="text-app-strong rounded-base bg-app-well border-app-line border px-2 py-0.5 text-xs">
+		<span class="text-app-strong rounded-base bg-app-well border-app-line hidden border px-2 py-0.5 text-xs lg:inline">
 			ReversePuck
 		</span>
-		{#if device.serial}<span class="text-app-muted text-xs">{device.serial}</span>{/if}
+		{#if device.serial}<span class="text-app-muted hidden text-xs lg:inline">{device.serial}</span>{/if}
 	{:else if status}
 		<span
-			class="text-app-strong rounded-base bg-app-well border-app-line hidden shrink-0 border px-2 py-0.5 text-xs sm:inline"
+			class="text-app-strong rounded-base bg-app-well border-app-line hidden shrink-0 border px-2 py-0.5 text-xs lg:inline"
 		>
 			{status.modeName}
 		</span>
-		<span class="text-app-muted hidden text-xs sm:inline">fw {status.build.id || '—'}</span>
+		<span class="text-app-muted hidden text-xs lg:inline">fw {status.build.id || '—'}</span>
 	{/if}
 
-	<div class="flex-1"></div>
+	<div class="hidden flex-1 lg:block"></div>
 
 	<Menu>
-		<Menu.Trigger class="btn preset-tonal-surface flex items-center gap-1.5 text-sm" aria-label="Panels">
+		<Menu.Trigger class="btn preset-tonal-surface hidden items-center gap-1.5 text-sm lg:flex" aria-label="Panels">
 			<PanelsTopLeftIcon size={15} />
 			<span class="hidden lg:inline">Panels</span>
 			<ChevronDownIcon size={13} />
@@ -249,7 +251,7 @@
 	<button
 		type="button"
 		onclick={() => theme.toggle()}
-		class="btn preset-tonal-surface text-sm"
+		class="btn preset-tonal-surface hidden text-sm lg:inline-flex"
 		aria-label="Toggle colour scheme"
 		title="Toggle light / dark"
 	>
@@ -265,7 +267,7 @@
 		<button
 			type="button"
 			onclick={() => (ui.beta = !ui.beta)}
-			class="btn text-sm {ui.beta ? 'preset-filled-warning-500' : 'preset-tonal-warning'}"
+			class="btn hidden text-sm lg:inline-flex {ui.beta ? 'preset-filled-warning-500' : 'preset-tonal-warning'}"
 		>
 			Beta {ui.beta ? 'on' : ''}
 		</button>
@@ -275,7 +277,7 @@
 	     here (and one back from that page) is the only path between them. -->
 	<a
 		href="./legacy.html"
-		class="btn preset-tonal-surface flex items-center gap-1.5 text-sm"
+		class="btn preset-tonal-surface hidden items-center gap-1.5 text-sm lg:flex"
 		title="Open the previous hand-written panel"
 	>
 		<HistoryIcon size={15} />
@@ -300,7 +302,7 @@
 	</div>
 	<Menu>
 		<Menu.Trigger
-			class="btn preset-tonal-surface flex items-center gap-1.5 text-sm xl:hidden"
+			class="btn preset-tonal-surface hidden items-center gap-1.5 text-sm lg:flex xl:hidden"
 			aria-label="Device actions"
 		>
 			<UsbIcon size={15} />
@@ -329,7 +331,7 @@
 	{#if bleSupported}
 		<button
 			type="button"
-			class="btn flex items-center gap-1.5 text-sm {usbSupported
+			class="btn flex items-center gap-1.5 text-sm {device.connected ? 'max-lg:hidden' : ''} {usbSupported
 				? 'preset-tonal-primary'
 				: 'preset-filled-primary-500'}"
 			onclick={() => device.connectBle()}
@@ -343,7 +345,7 @@
 	{#if usbSupported}
 		<button
 			type="button"
-			class="btn preset-filled-primary-500 flex items-center gap-1.5 text-sm"
+			class="btn preset-filled-primary-500 flex items-center gap-1.5 text-sm {device.connected ? 'max-lg:hidden' : ''}"
 			onclick={() => device.connect()}
 		>
 			<PlugZapIcon size={15} />
@@ -352,4 +354,13 @@
 	{/if}
 </header>
 
+<MoreSheet
+	actions={shownActions}
+	panelLabels={PANEL_LABELS}
+	onAction={(id) => {
+		const a = DEVICE_ACTIONS.find((x) => x.id === id);
+		if (a) pick(a);
+	}}
+	onLocked={(s) => (confirming = betaConfirm(s))}
+/>
 <ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />

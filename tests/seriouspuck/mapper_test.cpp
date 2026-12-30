@@ -69,8 +69,58 @@ void test_remapped_triggers_and_qam()
 	// the virtual trigger bits stay out of the button mask
 	CHECK_EQ(s.buttons, (uint32_t)XboxShare);
 	// a paddle on LT aims like the trigger does
-	CHECK(aim_held(cfg, L4, 0));
-	CHECK(!aim_held(cfg, R4, 0));
+	CHECK(aim_held(cfg, L4, 0, 0));
+	CHECK(!aim_held(cfg, R4, 0, 0));
+}
+
+void test_remapped_buttons()
+{
+	MapperConfig cfg;
+	cfg.swap_ab_xy = true;
+	cfg.remap[RemapA] = XboxLB;
+	cfg.remap[RemapGuide] = kRemapNothing;
+	cfg.remap[RemapDpadUp] = XboxLT;
+	Mapper m(cfg);
+	Input in;
+	in.buttons = A | B | Guide;
+	m.push(in, 0);
+	// A gives up its own function, B is still swapped, Guide is off
+	CHECK_EQ(m.map(0).buttons, XboxLB | XboxA);
+	in.buttons = DpadUp;
+	m.push(in, 0);
+	CHECK_EQ(m.map(0).buttons, 0u);
+	CHECK_EQ(m.map(0).lt, 0xffff);
+}
+
+void test_remapped_triggers()
+{
+	MapperConfig cfg;
+	cfg.remap[RemapLT] = XboxRT;
+	cfg.remap[RemapRT] = XboxLT;
+	Mapper m(cfg);
+	Input in;
+	in.lt = 1000;
+	in.rt = 30000;
+	m.push(in, 0);
+	CHECK_EQ(m.map(0).lt, 30000);
+	CHECK_EQ(m.map(0).rt, 1000);
+	CHECK(aim_held(cfg, 0, 0, 30000));
+	CHECK(!aim_held(cfg, 0, 30000, 0));
+
+	cfg.remap[RemapLT] = XboxA;
+	cfg.remap[RemapRT] = kRemapNothing;
+	m = Mapper(cfg);
+	const auto pull = [&](uint16_t lt) {
+		in.lt = lt;
+		m.push(in, 0);
+		CHECK_EQ(m.map(0).lt, 0);
+		CHECK_EQ(m.map(0).rt, 0);
+		return m.map(0).buttons;
+	};
+	CHECK_EQ(pull(0x3800), 0u);
+	CHECK_EQ(pull(0x4800), (uint32_t)XboxA);
+	CHECK_EQ(pull(0x3800), (uint32_t)XboxA);
+	CHECK_EQ(pull(0x2000), 0u);
 }
 
 void test_face_swap_leaves_paddles()
@@ -207,6 +257,7 @@ void test_pad_mouse_stick()
 {
 	MapperConfig cfg;
 	cfg.right_pad = PadUse::MouseStick;
+	cfg.pad_mouse_div = 10.24f; // no glide: 75 mm/s * 2048 / 102.4
 	Mapper m(cfg);
 	uint32_t t = 0;
 	Input in;
@@ -218,7 +269,7 @@ void test_pad_mouse_stick()
 	CHECK_EQ(m.map(t).rx, 0);
 	CHECK_EQ(m.map(t).ry, 0);
 
-	// Half the full speed: 20 % offset + half of the remaining 80 %.
+	// Half the full speed, 1500 px/s: 20 % offset + half of the remaining 80 %.
 	swipe(m, in, 75, 25, &t);
 	const XboxState half = m.map(t);
 	CHECK(half.rx > 0.57f * 32767 && half.rx < 0.63f * 32767);
@@ -237,7 +288,8 @@ void test_pad_mouse_stick()
 	swipe(m, in, -400, 8, &t);
 	CHECK(m.map(t).rx < -32000);
 	in.buttons = 0;
-	swipe(m, in, 0, 1, &t);
+	// What the stick was too slow for follows within 150 ms.
+	swipe(m, in, 0, 45, &t);
 	CHECK_EQ(m.map(t).rx, 0);
 
 	// Landing somewhere else is not a movement, nor is a gap in the link.
@@ -254,6 +306,83 @@ void test_pad_mouse_stick()
 	in.rx = 5000;
 	swipe(m, in, 0, 1, &t);
 	CHECK_EQ(m.map(t).rx, 5000);
+}
+
+void test_pad_mouse_glide()
+{
+	MapperConfig cfg;
+	cfg.right_pad = PadUse::MouseStick;
+	cfg.pad_mouse_div = 200;
+	cfg.pad_mouse_friction = 0.94f;
+	cfg.pad_mouse_deadzone_offset = 0;
+	Mapper m(cfg);
+	uint32_t t = 0;
+	Input in;
+	in.buttons = RPadTouch;
+	in.rpad_x = -20000;
+	swipe(m, in, 0, 10, &t);
+	swipe(m, in, 120, 100, &t);
+	const int moving = m.map(t).rx;
+	in.buttons = 0;
+	swipe(m, in, 0, 1, &t);
+	CHECK(std::abs(m.map(t).rx - 0.94f * moving) < 200);
+	swipe(m, in, 0, 15, &t); // 0.94^16 = 0.37
+	CHECK(std::abs(m.map(t).rx - 0.37f * moving) < 300);
+	swipe(m, in, 0, 60, &t); // it ends
+	CHECK_EQ(m.map(t).rx, 0);
+
+	// A touch stops it.
+	in.buttons = RPadTouch;
+	in.rpad_x = -20000;
+	swipe(m, in, 0, 10, &t);
+	swipe(m, in, 120, 40, &t);
+	in.buttons = 0;
+	swipe(m, in, 0, 5, &t);
+	CHECK(m.map(t).rx > 0);
+	in.buttons = RPadTouch;
+	swipe(m, in, 0, 1, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+
+	// A finger that came to rest leaves nothing to glide.
+	swipe(m, in, 120, 20, &t);
+	swipe(m, in, 0, 80, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+	in.buttons = 0;
+	swipe(m, in, 0, 1, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+}
+
+// The camera turns as far as the trackpad mouse would move the cursor. The
+// reference is the loop of rfLizard().
+void test_pad_mouse_is_the_trackpad_mouse()
+{
+	for (const float mm_s : { 20.0f, 100.0f, 250.0f }) {
+		MapperConfig cfg;
+		cfg.right_pad = PadUse::MouseStick;
+		cfg.pad_mouse_div = 153;
+		cfg.pad_mouse_friction = 0.94f;
+		cfg.pad_mouse_deadzone_offset = 0;
+		Mapper m(cfg);
+		uint32_t t = 0;
+		Input in;
+		in.buttons = RPadTouch;
+		in.rpad_x = -30000;
+		swipe(m, in, 0, 10, &t);
+		float turned = 0, cursor = 0, v = 0;
+		for (int i = 0; i < 300; i++) {
+			const int16_t before = in.rpad_x;
+			if (i == 20)
+				in.buttons = 0;
+			swipe(m, in, i < 20 ? mm_s : 0, 1, &t);
+			turned += m.map(t).rx / 32767.0f * 3000 * 0.004f;
+			v += in.rpad_x - before;
+			cursor += v / (153 * 10);
+			v *= 0.94f;
+		}
+		// The noise radius takes 260 counts, the end of the glide a bit.
+		CHECK(turned < cursor);
+		CHECK(turned > cursor - 260 / 0.06f / 1530 - 8);
+	}
 }
 
 // Pushes `buttons` for `ms` and returns every Xbox button seen meanwhile.
@@ -456,9 +585,9 @@ void test_gyro_turns_with_the_controller()
 	CHECK(s.rx < -16000 && s.rx > -16800);
 	CHECK_EQ(s.ry, 0);
 
-	// 90 dps nose up (pitch = -gx) -> stick a quarter up.
+	// 90 dps nose up (pitch = gx) -> stick a quarter up.
 	in.gyro_z = 100;
-	in.gyro_x = static_cast<int16_t>(-40 - 90 * kCpd);
+	in.gyro_x = static_cast<int16_t>(-40 + 90 * kCpd);
 	feed(m, in, 1, &t);
 	s = m.map(t - 4000);
 	CHECK_EQ(s.rx, 0);
@@ -591,11 +720,15 @@ int main()
 	test_button_translation();
 	test_paddles();
 	test_remapped_triggers_and_qam();
+	test_remapped_buttons();
+	test_remapped_triggers();
 	test_face_swap_leaves_paddles();
 	test_left_pad_as_dpad();
 	test_trigger_click();
 	test_touchpad_as_stick();
 	test_pad_mouse_stick();
+	test_pad_mouse_glide();
+	test_pad_mouse_is_the_trackpad_mouse();
 	test_profile_chord();
 	test_pad_clicks();
 	test_gyro_button();
