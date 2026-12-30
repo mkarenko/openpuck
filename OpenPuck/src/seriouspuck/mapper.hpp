@@ -55,6 +55,24 @@ enum class PadUse : uint8_t {
 	MouseStick,
 };
 
+// What holding MapperConfig::gyro_button does.
+enum class GyroButtonMode : uint8_t {
+	Enable = 0, // gyro on while held, besides gyro_mode
+	Pause = 1, // gyro off while held, to move the controller back
+	Toggle = 2, // each press switches the gyro off or on
+};
+
+struct StickShape {
+	float deadzone = 0.0f; // fraction of the radius
+	float curve = 1.0f; // exponent, > 1 = finer near the centre
+};
+
+struct TriggerShape {
+	// Travel at which the trigger starts and at which it counts as fully
+	// pulled ("hair trigger").
+	uint16_t start = 0, full = 0xffff;
+};
+
 struct MapperConfig {
 	// Gyro -> right stick ("gyro as mouse"). The stick deflection follows the controller's
 	// rotation speed, so the camera turns with the controller. Sensor frame (OpenPuck): gz = yaw
@@ -88,6 +106,19 @@ struct MapperConfig {
 	uint32_t paddle_l4 = 0, paddle_l5 = 0, paddle_r4 = 0, paddle_r5 = 0;
 	// Same for the QAM (3 dots) button.
 	uint32_t qam = 0;
+	// Same for a pressed trackpad. With zones the left one is four buttons,
+	// by where it is pressed: up, right, down, left.
+	uint32_t left_pad_click = 0, right_pad_click = 0;
+	bool left_pad_zones = false;
+	uint32_t left_pad_zone[4] = { 0, 0, 0, 0 };
+	// Steam Controller button reserved for the gyro (0 = none); its own
+	// mapping is off then.
+	uint32_t gyro_button = 0;
+	GyroButtonMode gyro_button_mode = GyroButtonMode::Enable;
+	StickShape left_stick, right_stick; // the physical sticks only
+	TriggerShape left_trigger, right_trigger;
+	// QAM + D-pad picks a settings profile (Mapper::take_profile_request()).
+	bool profile_chord = false;
 	// Input older than this (receiver clock) is treated as lost: all outputs neutral.
 	uint32_t stale_timeout_us = 30000;
 };
@@ -119,6 +150,9 @@ class Mapper {
 	}
 	void set_config(const MapperConfig &config)
 	{
+		if (config.gyro_button != config_.gyro_button ||
+		    config.gyro_button_mode != config_.gyro_button_mode)
+			gyro_toggled_ = false;
 		config_ = config;
 	}
 
@@ -138,6 +172,14 @@ class Mapper {
 	{
 		return calibrated_;
 	}
+	// Profile 0..3 picked with QAM + D-pad up, right, down, left since the
+	// last call, or -1.
+	int take_profile_request()
+	{
+		const int p = profile_request_;
+		profile_request_ = -1;
+		return p;
+	}
 	// Steam Controller buttons of the last frame (for mappings done outside the mapper).
 	uint32_t raw_buttons() const
 	{
@@ -146,6 +188,8 @@ class Mapper {
 
     private:
 	bool gyro_active(const Input &in) const;
+	void update_buttons(const Input &in, uint32_t pressed, uint32_t now_us,
+			    bool resumed);
 	void update_gyro(const Input &in, float dt_us);
 	void update_pad_mouse(const Input &in, float dt_us, bool resumed);
 
@@ -155,6 +199,18 @@ class Mapper {
 	uint32_t received_us_ = 0;
 	uint32_t prev_timestamp_us_ = 0;
 	bool have_prev_timestamp_ = false;
+
+	uint32_t buttons_ =
+		0; // Steam buttons left after the chord and gyro button
+	uint32_t mapped_ = 0; // Xbox buttons pressed through remapped ones
+	uint8_t zone_ = 0; // of the current left pad press
+	bool gyro_toggled_ = false;
+
+	enum class Qam : uint8_t { Up, Undecided, Chord, Pressed, Tapped };
+	Qam qam_ = Qam::Up;
+	uint32_t qam_us_ = 0;
+	uint32_t chord_dpad_ = 0; // not passed on until released
+	int profile_request_ = -1;
 
 	// gyro state
 	float bias_[3] = { 0, 0, 0 }; // raw counts, gx gy gz

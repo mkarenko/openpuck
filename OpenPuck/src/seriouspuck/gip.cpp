@@ -72,7 +72,7 @@ constexpr uint8_t kIdle[] = {
 
 constexpr uint8_t kGuideOn[] = { 0x01, 0x5b };
 constexpr uint8_t kGuideOff[] = { 0x00, 0x5b };
-constexpr uint8_t kKeepAlive[] = { 0x80, 0x00, 0x00, 0x00 };
+constexpr uint8_t kStatusLength = 4;
 
 // Controller start-up (host side).
 constexpr uint8_t kPowerOn[] = {
@@ -131,6 +131,19 @@ template <typename Queue> void push_ack(Queue &q, XGIPProtocol &x)
 
 // ---------------------------------------------------------------- GipDevice
 
+uint8_t gip_status(uint8_t percent, bool charging)
+{
+	constexpr uint8_t kRechargeable = 2u << 2, kCharging = 1u << 4;
+	if (!percent)
+		return kStatusNoBattery;
+	const uint8_t level = percent <= 10 ? 0 :
+			      percent <= 35 ? 1 :
+			      percent <= 70 ? 2 :
+					      3;
+	return kStatusNoBattery | kRechargeable | level |
+	       (charging ? kCharging : 0);
+}
+
 uint16_t GipDevice::input_report(const XboxState &s, uint8_t sequence,
 				 uint8_t *out)
 {
@@ -180,6 +193,7 @@ void GipDevice::reset(uint32_t now_ms)
 	auth_passthrough_ = false;
 	auth_completed_ = false;
 	keep_alive_ms_ = now_ms;
+	status_sent_ = kStatusNoBattery;
 	system_sequence_ = 1;
 	guide_pressed_ = false;
 	// A press from before the session, such as the one that woke the console,
@@ -382,12 +396,13 @@ const GipPacket *GipDevice::next(uint32_t now_ms, const XboxState &state)
 		return &current_;
 	}
 
-	if (now_ms - keep_alive_ms_ > kKeepAliveMs) {
+	if (now_ms - keep_alive_ms_ > kKeepAliveMs || status_ != status_sent_) {
 		pending_sequence_ = next_sequence(system_sequence_);
 		header(current_.data, GIP_KEEPALIVE, true, pending_sequence_,
-		       sizeof(kKeepAlive));
-		std::memcpy(current_.data + 4, kKeepAlive, sizeof(kKeepAlive));
-		current_.len = 4 + sizeof(kKeepAlive);
+		       kStatusLength);
+		std::memset(current_.data + 4, 0, kStatusLength);
+		current_.data[4] = status_;
+		current_.len = 4 + kStatusLength;
 		pending_ = Pending::KeepAlive;
 		return &current_;
 	}
@@ -430,6 +445,7 @@ void GipDevice::sent(uint32_t now_ms)
 		break;
 	case Pending::KeepAlive:
 		keep_alive_ms_ = now_ms;
+		status_sent_ = current_.data[4];
 		system_sequence_ = pending_sequence_;
 		break;
 	case Pending::Guide:

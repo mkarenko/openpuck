@@ -10,7 +10,9 @@ import {
 	MARK_XS,
 	XS_CMD,
 	XS_OP,
+	XS_COPY_PROFILE,
 	XS_RESTORE_DEFAULTS,
+	XS_SELECT_PROFILE,
 	XS_VERSION,
 	gyroConfig,
 	parseXsReply,
@@ -109,6 +111,14 @@ class XsState {
 
 	restoreDefaults() {
 		return this.exchange([XS_OP.set, XS_RESTORE_DEFAULTS, 0]);
+	}
+
+	selectProfile(profile: number) {
+		return this.exchange([XS_OP.set, XS_SELECT_PROFILE, profile]);
+	}
+
+	copyToProfile(profile: number) {
+		return this.exchange([XS_OP.set, XS_COPY_PROFILE, profile]);
 	}
 
 	command(cmd: number) {

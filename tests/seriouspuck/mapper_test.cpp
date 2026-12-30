@@ -256,6 +256,176 @@ void test_pad_mouse_stick()
 	CHECK_EQ(m.map(t).rx, 5000);
 }
 
+// Pushes `buttons` for `ms` and returns every Xbox button seen meanwhile.
+uint32_t hold(Mapper &m, uint32_t buttons, int ms, uint32_t *t)
+{
+	Input in;
+	uint32_t seen = 0;
+	in.buttons = buttons;
+	for (int i = 0; i < ms; i += 4) {
+		*t += 4000;
+		in.timestamp_us = *t;
+		m.push(in, *t);
+		seen |= m.map(*t).buttons;
+	}
+	return seen;
+}
+
+void test_profile_chord()
+{
+	MapperConfig cfg;
+	cfg.qam = XboxShare;
+	cfg.profile_chord = true;
+	Mapper m(cfg);
+	uint32_t t = 0;
+	hold(m, 0, 20, &t);
+	CHECK_EQ(m.take_profile_request(), -1);
+
+	// The chord reaches the console neither as Share nor as D-pad.
+	CHECK_EQ(hold(m, QAM, 100, &t), 0u);
+	CHECK_EQ(hold(m, QAM | DpadRight, 600, &t), 0u);
+	CHECK_EQ(m.take_profile_request(), 1);
+	CHECK_EQ(m.take_profile_request(), -1);
+	CHECK_EQ(hold(m, QAM, 40, &t), 0u);
+	CHECK_EQ(hold(m, QAM | DpadLeft, 40, &t), 0u);
+	CHECK_EQ(m.take_profile_request(), 3);
+	CHECK_EQ(hold(m, DpadLeft, 40, &t), 0u); // still held from the chord
+	CHECK_EQ(hold(m, 0, 200, &t), 0u);
+	CHECK_EQ(hold(m, DpadLeft, 40, &t), (uint32_t)XboxDpadLeft);
+
+	// A tap is sent on release, a long press while it lasts.
+	hold(m, 0, 20, &t);
+	CHECK_EQ(hold(m, QAM, 100, &t), 0u);
+	CHECK_EQ(hold(m, 0, 60, &t), (uint32_t)XboxShare);
+	hold(m, 0, 100, &t);
+	CHECK_EQ(m.map(t).buttons, 0u);
+	hold(m, QAM, 500, &t);
+	CHECK_EQ(m.map(t).buttons, (uint32_t)XboxShare);
+	CHECK(hold(m, QAM | DpadUp, 20, &t) & XboxDpadUp);
+	CHECK_EQ(m.take_profile_request(), -1);
+	hold(m, 0, 4, &t);
+	CHECK_EQ(m.map(t).buttons, 0u);
+
+	// Without the chord nothing is held back.
+	cfg.profile_chord = false;
+	Mapper off(cfg);
+	hold(off, 0, 8, &t);
+	hold(off, QAM | DpadUp, 4, &t);
+	CHECK_EQ(off.map(t).buttons, XboxShare | XboxDpadUp);
+	CHECK_EQ(off.take_profile_request(), -1);
+}
+
+void test_pad_clicks()
+{
+	MapperConfig cfg;
+	cfg.right_pad = PadUse::Off;
+	cfg.left_pad = PadUse::Off;
+	cfg.right_pad_click = XboxR3;
+	cfg.left_pad_click = XboxL3;
+	Mapper m(cfg);
+	uint32_t t = 0;
+	hold(m, 0, 8, &t);
+	hold(m, RPadClick | LPadClick, 4, &t);
+	CHECK_EQ(m.map(t).buttons, XboxR3 | XboxL3);
+
+	cfg.left_pad_zones = true;
+	cfg.left_pad_zone[0] = XboxA;
+	cfg.left_pad_zone[1] = XboxB;
+	cfg.left_pad_zone[2] = XboxX;
+	cfg.left_pad_zone[3] = XboxLT;
+	m.set_config(cfg);
+	const auto press = [&](int16_t x, int16_t y) {
+		hold(m, 0, 4, &t);
+		Input in;
+		in.buttons = LPadClick | LPadTouch;
+		in.lpad_x = x;
+		in.lpad_y = y;
+		t += 4000;
+		in.timestamp_us = t;
+		m.push(in, t);
+		return m.map(t);
+	};
+	CHECK_EQ(press(100, 20000).buttons, (uint32_t)XboxA);
+	CHECK_EQ(press(20000, -100).buttons, (uint32_t)XboxB);
+	CHECK_EQ(press(0, -32768).buttons, (uint32_t)XboxX);
+	const XboxState lt = press(-32768, 0);
+	CHECK_EQ(lt.buttons, 0u);
+	CHECK_EQ(lt.lt, 0xffff);
+	// Sliding to another zone while pressed does not change the button.
+	press(100, 20000);
+	Input in;
+	in.buttons = LPadClick | LPadTouch;
+	in.lpad_x = 30000;
+	t += 4000;
+	in.timestamp_us = t;
+	m.push(in, t);
+	CHECK_EQ(m.map(t).buttons, (uint32_t)XboxA);
+}
+
+void test_gyro_button()
+{
+	const auto turning = static_cast<int16_t>(180 * kCpd);
+	const auto run = [&](GyroMode mode, GyroButtonMode button,
+			     std::initializer_list<uint32_t> steps) {
+		MapperConfig cfg = linear_gyro(mode);
+		cfg.gyro_button = L4;
+		cfg.gyro_button_mode = button;
+		cfg.paddle_l4 = XboxA;
+		Mapper m(cfg);
+		Input in;
+		uint32_t t = 0, active = 0;
+		feed(m, in, 150, &t);
+		in.gyro_z = turning;
+		for (const uint32_t buttons : steps) {
+			in.buttons = buttons;
+			feed(m, in, 3, &t);
+			const XboxState s = m.map(t - 4000);
+			CHECK_EQ(s.buttons, 0u); // reserved: no A
+			active = active << 1 | (s.rx != 0);
+		}
+		return active;
+	};
+	CHECK_EQ(run(GyroMode::Off, GyroButtonMode::Enable, { 0, L4, 0 }), 2u);
+	CHECK_EQ(run(GyroMode::Always, GyroButtonMode::Pause, { 0, L4, 0 }),
+		 5u);
+	CHECK_EQ(run(GyroMode::Off, GyroButtonMode::Toggle,
+		     { 0, L4, 0, L4, 0 }),
+		 6u << 1);
+	CHECK_EQ(run(GyroMode::Always, GyroButtonMode::Toggle,
+		     { 0, L4, 0, L4, 0 }),
+		 19u);
+}
+
+void test_stick_and_trigger_shape()
+{
+	MapperConfig cfg;
+	cfg.left_stick = { 0.2f, 1.0f };
+	cfg.right_stick = { 0.0f, 2.0f };
+	cfg.left_trigger = { 0x2000, 0x4000 };
+	cfg.right_trigger = { 0x4000, 0x1000 }; // full below start: a switch
+	Mapper m(cfg);
+	Input in;
+	const auto at = [&](int16_t x, uint16_t trigger) {
+		in.lx = in.rx = x;
+		in.lt = in.rt = trigger;
+		m.push(in, 0);
+		return m.map(0);
+	};
+	CHECK_EQ(at(6000, 0x2000).lx, 0);
+	CHECK_EQ(m.map(0).lt, 0);
+	const XboxState half = at(19660, 0x3000); // 60 percent
+	CHECK(half.lx > 16300 && half.lx < 16450);
+	CHECK(half.rx > 11700 && half.rx < 11850);
+	CHECK(half.lt > 0x7f00 && half.lt < 0x8100);
+	CHECK_EQ(half.rt, 0);
+	const XboxState full = at(32767, 0x4001);
+	CHECK_EQ(full.lx, 32767);
+	CHECK_EQ(full.rx, 32767);
+	CHECK_EQ(full.lt, 0xffff);
+	CHECK_EQ(full.rt, 0xffff);
+	CHECK_EQ(at(-32768, 0).lx, -32768);
+}
+
 void test_gyro_needs_calibration_first()
 {
 	Mapper m(linear_gyro(GyroMode::Always));
@@ -426,6 +596,10 @@ int main()
 	test_trigger_click();
 	test_touchpad_as_stick();
 	test_pad_mouse_stick();
+	test_profile_chord();
+	test_pad_clicks();
+	test_gyro_button();
+	test_stick_and_trigger_shape();
 	test_gyro_needs_calibration_first();
 	test_gyro_turns_with_the_controller();
 	test_gyro_invert_and_roll();

@@ -57,6 +57,7 @@ describe('parseXsReply', () => {
 			aimHeld: true,
 			leftGrip: false,
 			rightGrip: false,
+			button: false,
 		});
 	});
 
@@ -98,6 +99,7 @@ describe('gyro mapping', () => {
 			aimHeld: true,
 			leftGrip: false,
 			rightGrip: false,
+			button: false,
 		});
 		let ts = 0;
 		for (let i = 0; i < 40; i++) sim.push(sample(20, (ts += 20000)), c);
@@ -124,6 +126,7 @@ describe('gyro mapping', () => {
 					aimHeld: false,
 					leftGrip: false,
 					rightGrip: false,
+					button: false,
 				},
 				c,
 			);
@@ -143,6 +146,7 @@ describe('grip gates and appended fields', () => {
 		aimHeld: false,
 		leftGrip,
 		rightGrip,
+		button: false,
 	});
 
 	it('opens the gyro for the grips each mode asks for', () => {
@@ -203,5 +207,40 @@ describe('console state', () => {
 			authDone: true,
 			packets: 300,
 		});
+	});
+});
+
+describe('profiles and the gyro button', () => {
+	const values = Array.from({ length: 39 }, () => 0);
+	const reply = (gate: number, tail: number[]) => {
+		const p = new Uint8Array(2 + values.length + 50 + tail.length);
+		p.set([2, values.length, ...values]);
+		p[2 + values.length + 45] = gate;
+		p.set(tail, 2 + values.length + 50);
+		return parseXsReply(p)!;
+	};
+
+	it('reads the profile in use, and does without on older firmware', () => {
+		expect(reply(0, [2, 4]).profile).toEqual({ active: 2, count: 4 });
+		expect(reply(0, []).profile).toBeNull();
+		expect(reply(16, []).gyro?.button).toBe(true);
+	});
+
+	it('opens the gyro as Mapper::gyro_active() does', () => {
+		const run = (mode: number, buttonMode: number) => {
+			const v = [...values];
+			Object.assign(v, { 0: mode, 2: 10, 3: 100, 27: 1, 28: buttonMode });
+			const sim = new GyroSim();
+			let timestampUs = 0;
+			return [false, true, false, true, false].map((button) => {
+				const s = { gx: 0, gy: 0, gz: 0, timestampUs: (timestampUs += 4000), button };
+				sim.push({ ...s, rightPadTouched: false, aimHeld: false, leftGrip: false, rightGrip: false }, gyroConfig(v));
+				return sim.active;
+			});
+		};
+		expect(run(0, 0)).toEqual([false, true, false, true, false]);
+		expect(run(1, 1)).toEqual([true, false, true, false, true]);
+		expect(run(0, 2)).toEqual([false, true, true, false, false]);
+		expect(run(1, 2)).toEqual([true, false, false, true, true]);
 	});
 });

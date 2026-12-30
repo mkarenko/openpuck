@@ -671,13 +671,14 @@ static bool webusbSendRfStatus()
 //   [gx gy gz s16][imu timestamp u32][gyro gate flags], the raw gyro of the active
 //   controller so the panel's gyro tester can replay mode 15's mapper.
 //   [usb flags][auth state][console packets u16] (XboneUsbStatus, XB_AUTH_*)
+//   [profile in use][profile count]
 //   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
 //   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
 //   reaching the bridge.
 // The bridge state is only as fresh as its last HostStatus; the panel sends 0x28 Hello first.
 static volatile bool g_xsRequest = false;
 
-#define WB_XS_LEN (2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11 + 4)
+#define WB_XS_LEN (2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11 + 4 + 2)
 
 static void webusbBuildXs(uint8_t *f)
 {
@@ -724,17 +725,20 @@ static void webusbBuildXs(uint8_t *f)
 		*q++ = (uint8_t)(in.imuTimestampUs >> shift);
 
 	// Bit 0: right pad touched, bit 1: LT held (pulled or pressed by a remapped button),
-	// bit 2: left grip, bit 3: right grip.
+	// bit 2: left grip, bit 3: right grip, bit 4: gyro button.
 	*q++ = ((in.buttons & (TB_RPADT | TB_RPADC)) ? 1u : 0u) |
 	       (xboneAimHeld(in) ? 2u : 0u) |
 	       ((in.buttons & TB_LGRIPT) ? 4u : 0u) |
-	       ((in.buttons & TB_RGRIPT) ? 8u : 0u);
+	       ((in.buttons & TB_RGRIPT) ? 8u : 0u) |
+	       (xboneGyroButtonHeld(in) ? 16u : 0u);
 
 	const XboneUsbStatus us = xboneUsbStatus();
 	*q++ = us.flags;
 	*q++ = xboneAuthState();
 	*q++ = (uint8_t)us.consolePackets;
 	*q++ = (uint8_t)(us.consolePackets >> 8);
+	*q++ = xsConfigProfile();
+	*q++ = seriouspuck::kXsProfiles;
 }
 
 static bool webusbSendXs()

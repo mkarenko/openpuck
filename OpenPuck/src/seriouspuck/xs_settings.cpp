@@ -8,6 +8,9 @@ namespace seriouspuck
 namespace
 {
 
+constexpr uint32_t kGyroButtons[] = { 0,  L4,  L5,	  R4,
+				      R5, QAM, LPadClick, RPadClick };
+
 struct Range {
 	uint8_t lo, hi;
 };
@@ -37,6 +40,25 @@ Range range(uint8_t field)
 	case XsPadHaptics:
 	case XsSteamRumble:
 		return { 0, 1 };
+	case XsLeftPadZones:
+	case XsProfileChord:
+	case XsBattery:
+		return { 0, 1 };
+	case XsGyroButton:
+		return { 0, sizeof kGyroButtons / sizeof kGyroButtons[0] - 1 };
+	case XsGyroButtonMode:
+		return { 0, 2 };
+	case XsLeftStickDeadzone:
+	case XsRightStickDeadzone:
+	case XsLeftTriggerStart:
+	case XsRightTriggerStart:
+		return { 0, 50 };
+	case XsLeftStickCurve:
+	case XsRightStickCurve:
+		return { 50, 200 };
+	case XsLeftTriggerFull:
+	case XsRightTriggerFull:
+		return { 5, 100 };
 	case XsPadMouseSpeed:
 		return { 10, 200 };
 	case XsLedBright:
@@ -54,6 +76,11 @@ Range range(uint8_t field)
 uint32_t target(uint8_t action)
 {
 	return action >= ActA && action < ActCount ? 1u << (action - ActA) : 0;
+}
+
+uint16_t travel(uint8_t percent)
+{
+	return static_cast<uint16_t>(percent * 65535u / 100u);
 }
 
 } // namespace
@@ -74,6 +101,9 @@ XsSettings XsSettings::defaults()
 	s.v[XsSteamRumble] = 1;
 	s.v[XsPadMouseSpeed] = 100;
 	s.v[XsPadMouseDeadzone] = 20;
+	s.v[XsLeftStickCurve] = s.v[XsRightStickCurve] = 100;
+	s.v[XsLeftTriggerFull] = s.v[XsRightTriggerFull] = 100;
+	s.v[XsProfileChord] = 1;
 	return s;
 }
 
@@ -121,6 +151,22 @@ MapperConfig XsSettings::mapper() const
 	c.paddle_r4 = target(v[XsPaddleR4]);
 	c.paddle_r5 = target(v[XsPaddleR5]);
 	c.qam = v[XsQam] == ActNone ? XboxShare : target(v[XsQam]);
+	c.left_pad_click = target(v[XsLeftPadClick]);
+	c.right_pad_click = target(v[XsRightPadClick]);
+	c.left_pad_zones = v[XsLeftPadZones];
+	for (uint8_t i = 0; i < 4; i++)
+		c.left_pad_zone[i] = target(v[XsZoneUp + i]);
+	c.gyro_button = kGyroButtons[v[XsGyroButton]];
+	c.gyro_button_mode = (GyroButtonMode)v[XsGyroButtonMode];
+	c.left_stick = { v[XsLeftStickDeadzone] / 100.0f,
+			 v[XsLeftStickCurve] / 100.0f };
+	c.right_stick = { v[XsRightStickDeadzone] / 100.0f,
+			  v[XsRightStickCurve] / 100.0f };
+	c.left_trigger = { travel(v[XsLeftTriggerStart]),
+			   travel(v[XsLeftTriggerFull]) };
+	c.right_trigger = { travel(v[XsRightTriggerStart]),
+			    travel(v[XsRightTriggerFull]) };
+	c.profile_chord = v[XsProfileChord];
 	return c;
 }
 

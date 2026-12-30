@@ -24,6 +24,7 @@
 #include "src/seriouspuck/mapper.hpp"
 #include "seriouspuck_link.h"
 #include "steam_commands.h"
+#include "rf_link.h"
 #include "triton.h"
 #include "usb_tx.h"
 #include "fault_diag.h"
@@ -466,6 +467,11 @@ bool xboneAimHeld(const PuckInput &in)
 			    (uint16_t)(in.lt * 257u));
 }
 
+bool xboneGyroButtonHeld(const PuckInput &in)
+{
+	return steamButtons(in.buttons) & xsConfig().mapper().gyro_button;
+}
+
 static bool slotAlive(int s, unsigned long now)
 {
 	return s >= 0 && s < NSLOT && g_slot[s].used &&
@@ -643,10 +649,49 @@ static void logTask(unsigned long now)
 	last = bits;
 }
 
+// The profile's number in short ticks.
+static uint8_t s_ticks = 0;
+
+static void tickTask(unsigned long now)
+{
+	static const uint8_t kOn[3] = { 0x01, 0x01, 0xF7 };
+	static const uint8_t kOff[3] = { 0x01, 0x01, 0x00 };
+	static bool on;
+	static unsigned long sinceMs;
+	if ((!s_ticks && !on) || now - sinceMs < (on ? 60u : 140u))
+		return;
+	if (!slotAlive(s_slot, now)) {
+		s_ticks = 0;
+		on = false;
+		return;
+	}
+	if (!relayEnqueue(0x82, on ? kOff : kOn, 3, true, (uint8_t)s_slot))
+		return;
+	if (!on)
+		s_ticks--;
+	on = !on;
+	sinceMs = now;
+}
+
 void XboneController::task()
 {
 	const unsigned long now = millis();
 	const uint32_t nowUs = micros();
+
+	const int profile = s_mapper.take_profile_request();
+	if (profile >= 0 && xsConfigSet(XS_CONFIG_PROFILE, (uint8_t)profile))
+		s_ticks = (uint8_t)(profile + 1);
+	tickTask(now);
+	const bool battery = xsConfig().v[sp::XsBattery] &&
+			     slotAlive(s_slot, now);
+	s_gip.set_status(battery ? sp::gip_status(g_battery[s_slot],
+						  g_batteryState[s_slot] == 2) :
+				   sp::kStatusNoBattery);
+	static bool wasSuspended = false;
+	const bool suspended = USBDevice.suspended();
+	if (suspended && !wasSuspended)
+		s_padRestart.console_gone();
+	wasSuspended = suspended;
 
 	if (s_cfgGen != xsConfigGeneration()) {
 		s_cfgGen = xsConfigGeneration();
@@ -697,6 +742,7 @@ void XboneController::task()
 	// it suspends the port, hapticTask() switches the controllers off.
 	if (s_gip.take_power_off()) {
 		s_session.power_off(now);
+		s_padRestart.console_gone();
 		s_powerOffMs = now;
 		if (g_suspendOff)
 			hapticSendShutdown();

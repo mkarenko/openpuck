@@ -33,6 +33,13 @@ constexpr float kPadSettleBreak = 2800.0f;
 constexpr float kPadMouseSmoothing = 0.35f; // per nominal frame
 constexpr float kPadMouseMinMmS = 2.0f;
 
+// QAM alone still has to work with the profile chord on: its button is held back
+// this long to see whether the D-pad follows, and sent as a tap if it is
+// released before.
+constexpr uint32_t kChordWaitUs = 400000;
+constexpr uint32_t kTapUs = 80000;
+constexpr uint32_t kDpad = DpadUp | DpadRight | DpadDown | DpadLeft;
+
 int16_t clamp_axis(float x)
 {
 	return static_cast<int16_t>(std::clamp(x, -kAxisMax, kAxisMax));
@@ -101,6 +108,53 @@ void add_velocity(float x, float y, float full, float curve, float dead,
 	out.ry = clamp_axis(out.ry + y / speed * shaped);
 }
 
+uint16_t shape_trigger(const TriggerShape &t, uint16_t v)
+{
+	if (t.start == 0 && t.full == 0xffff)
+		return v;
+	if (v <= t.start)
+		return 0;
+	if (v >= t.full)
+		return 0xffff;
+	return static_cast<uint16_t>((v - t.start) * 65535u /
+				     (t.full - t.start));
+}
+
+void shape_stick(const StickShape &c, int16_t &x, int16_t &y)
+{
+	if (c.deadzone <= 0.0f && c.curve == 1.0f)
+		return;
+	const float fx = x, fy = y;
+	const float radius = std::sqrt(fx * fx + fy * fy) / kAxisMax;
+	if (radius <= c.deadzone) {
+		x = y = 0;
+		return;
+	}
+	// The corners reach beyond the circle; leave them alone.
+	if (radius >= 1.0f)
+		return;
+	const float out =
+		std::pow((radius - c.deadzone) / (1.0f - c.deadzone), c.curve);
+	x = clamp_axis(fx / radius * out);
+	y = clamp_axis(fy / radius * out);
+}
+
+// 0 up, 1 right, 2 down, 3 left
+uint8_t pad_zone(int16_t x, int16_t y)
+{
+	if (std::abs(static_cast<int>(x)) > std::abs(static_cast<int>(y)))
+		return x > 0 ? 1 : 3;
+	return y >= 0 ? 0 : 2;
+}
+
+int dpad_profile(uint32_t dpad)
+{
+	return dpad & DpadUp	? 0 :
+	       dpad & DpadRight ? 1 :
+	       dpad & DpadDown	? 2 :
+				  3;
+}
+
 uint32_t swap_faces(uint32_t b)
 {
 	const uint32_t faces = XboxA | XboxB | XboxX | XboxY;
@@ -145,15 +199,20 @@ uint32_t translate_buttons(uint32_t steam)
 
 uint32_t remapped_buttons(const MapperConfig &c, uint32_t steam)
 {
+	steam &= ~c.gyro_button;
 	return ((steam & L4) ? c.paddle_l4 : 0) |
 	       ((steam & L5) ? c.paddle_l5 : 0) |
 	       ((steam & R4) ? c.paddle_r4 : 0) |
-	       ((steam & R5) ? c.paddle_r5 : 0) | ((steam & QAM) ? c.qam : 0);
+	       ((steam & R5) ? c.paddle_r5 : 0) | ((steam & QAM) ? c.qam : 0) |
+	       ((steam & LPadClick) && !c.left_pad_zones ? c.left_pad_click :
+							   0) |
+	       ((steam & RPadClick) ? c.right_pad_click : 0);
 }
 
 bool aim_held(const MapperConfig &c, uint32_t steam, uint16_t lt)
 {
-	return (steam & LTClick) || lt > c.aim_trigger_threshold ||
+	return (steam & LTClick) ||
+	       shape_trigger(c.left_trigger, lt) > c.aim_trigger_threshold ||
 	       (remapped_buttons(c, steam) & XboxLT);
 }
 
@@ -170,15 +229,18 @@ XboxState combine(const XboxState &a, const XboxState &b)
 	return out;
 }
 
-bool Mapper::gyro_active(const Input &in) const
+namespace
 {
-	switch (config_.gyro_mode) {
+
+bool gyro_gate(const MapperConfig &c, const Input &in, uint32_t mapped)
+{
+	switch (c.gyro_mode) {
 	case GyroMode::Always:
 		return true;
 	case GyroMode::RightPadTouch:
 		return (in.buttons & (RPadTouch | RPadClick)) != 0;
 	case GyroMode::AimTrigger:
-		return aim_held(config_, in.buttons, in.lt);
+		return aim_held(c, in.buttons, in.lt) || (mapped & XboxLT);
 	case GyroMode::AnyGrip:
 		return (in.buttons & (LGripTouch | RGripTouch)) != 0;
 	case GyroMode::LeftGrip:
@@ -191,6 +253,94 @@ bool Mapper::gyro_active(const Input &in) const
 	default:
 		return false;
 	}
+}
+
+} // namespace
+
+bool Mapper::gyro_active(const Input &in) const
+{
+	const bool gate = gyro_gate(config_, in, mapped_);
+	if (!config_.gyro_button)
+		return gate;
+	const bool held = (in.buttons & config_.gyro_button) != 0;
+	switch (config_.gyro_button_mode) {
+	case GyroButtonMode::Pause:
+		return gate && !held;
+	case GyroButtonMode::Toggle:
+		return config_.gyro_mode == GyroMode::Off ?
+			       gyro_toggled_ :
+			       gate && !gyro_toggled_;
+	case GyroButtonMode::Enable:
+	default:
+		return gate || held;
+	}
+}
+
+void Mapper::update_buttons(const Input &in, uint32_t pressed, uint32_t now_us,
+			    bool resumed)
+{
+	if (resumed) {
+		qam_ = Qam::Up;
+		chord_dpad_ = 0;
+	}
+	const bool qam = (in.buttons & QAM) != 0;
+	const uint32_t qam_for = now_us - qam_us_;
+	chord_dpad_ &= in.buttons;
+	switch (qam_) {
+	case Qam::Up:
+		if (config_.profile_chord && (pressed & QAM)) {
+			qam_ = Qam::Undecided;
+			qam_us_ = now_us;
+		}
+		break;
+	case Qam::Undecided:
+		if (const uint32_t dpad = pressed & kDpad) {
+			profile_request_ = dpad_profile(dpad);
+			chord_dpad_ |= dpad;
+			qam_ = Qam::Chord;
+		} else if (!qam) {
+			qam_ = Qam::Tapped;
+			qam_us_ = now_us;
+		} else if (qam_for >= kChordWaitUs) {
+			qam_ = Qam::Pressed;
+		}
+		break;
+	case Qam::Chord:
+		// Another direction without letting go of QAM.
+		if (const uint32_t dpad = pressed & kDpad) {
+			profile_request_ = dpad_profile(dpad);
+			chord_dpad_ |= dpad;
+		}
+		if (!qam)
+			qam_ = Qam::Up;
+		break;
+	case Qam::Pressed:
+		if (!qam)
+			qam_ = Qam::Up;
+		break;
+	case Qam::Tapped:
+		if (qam_for >= kTapUs)
+			qam_ = Qam::Up;
+		break;
+	}
+
+	if ((pressed & config_.gyro_button) &&
+	    config_.gyro_button_mode == GyroButtonMode::Toggle)
+		gyro_toggled_ = !gyro_toggled_;
+	// Kept for the whole press: the thumb slides while it pushes.
+	if (pressed & LPadClick)
+		zone_ = pad_zone(in.lpad_x, in.lpad_y);
+
+	buttons_ = in.buttons & ~chord_dpad_;
+	if (config_.profile_chord) {
+		buttons_ &= ~static_cast<uint32_t>(QAM);
+		if (qam_ == Qam::Pressed || qam_ == Qam::Tapped)
+			buttons_ |= QAM;
+	}
+	mapped_ = remapped_buttons(config_, buttons_);
+	if (config_.left_pad_zones &&
+	    (buttons_ & ~config_.gyro_button & LPadClick))
+		mapped_ |= config_.left_pad_zone[zone_];
 }
 
 void Mapper::update_gyro(const Input &in, float dt_us)
@@ -301,9 +451,12 @@ void Mapper::push(const Input &input, uint32_t received_us)
 		}
 	}
 	const bool resumed = !connected(received_us);
+	// A button already held when the link comes back was not pressed now.
+	const uint32_t pressed = resumed ? 0 : input.buttons & ~input_.buttons;
 	input_ = input;
 	received_us_ = received_us;
 	have_input_ = true;
+	update_buttons(input, pressed, received_us, resumed);
 	update_gyro(input, dt_us);
 	update_pad_mouse(input, dt_us, resumed);
 }
@@ -321,18 +474,23 @@ XboxState Mapper::map(uint32_t now_us) const
 		return out;
 	const Input &in = input_;
 
-	out.buttons = translate_buttons(in.buttons);
+	out.buttons = translate_buttons(buttons_);
 	if (config_.swap_ab_xy)
 		out.buttons = swap_faces(out.buttons);
-	const uint32_t mapped = remapped_buttons(config_, in.buttons);
-	out.buttons |= mapped & ~(XboxLT | XboxRT);
+	out.buttons |= mapped_ & ~(XboxLT | XboxRT);
 
 	out.lx = in.lx;
 	out.ly = in.ly;
 	out.rx = in.rx;
 	out.ry = in.ry;
-	out.lt = ((in.buttons & LTClick) || (mapped & XboxLT)) ? 0xffff : in.lt;
-	out.rt = ((in.buttons & RTClick) || (mapped & XboxRT)) ? 0xffff : in.rt;
+	shape_stick(config_.left_stick, out.lx, out.ly);
+	shape_stick(config_.right_stick, out.rx, out.ry);
+	out.lt = (in.buttons & LTClick) || (mapped_ & XboxLT) ?
+			 0xffff :
+			 shape_trigger(config_.left_trigger, in.lt);
+	out.rt = (in.buttons & RTClick) || (mapped_ & XboxRT) ?
+			 0xffff :
+			 shape_trigger(config_.right_trigger, in.rt);
 
 	// Touch coordinates are signed 16-bit, centre 0.
 	if (in.buttons & LPadTouch)

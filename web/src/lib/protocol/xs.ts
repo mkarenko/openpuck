@@ -25,6 +25,9 @@ export const XS_CMD = {
 } as const;
 
 export const XS_RESTORE_DEFAULTS = 0xff;
+/** Set commands in place of a field: switch to profile `value`, copy the profile in use over it. */
+export const XS_SELECT_PROFILE = 0xfe;
+export const XS_COPY_PROFILE = 0xfd;
 
 /** kXsSettingsVersion in xs_settings.hpp; the field numbers below follow it. */
 export const XS_VERSION = 2;
@@ -51,6 +54,25 @@ export const XS_FIELD = {
 	steamRumble: 17,
 	padMouseSpeed: 18,
 	padMouseDeadzone: 19,
+	leftPadClick: 20,
+	rightPadClick: 21,
+	leftPadZones: 22,
+	zoneUp: 23,
+	zoneRight: 24,
+	zoneDown: 25,
+	zoneLeft: 26,
+	gyroButton: 27,
+	gyroButtonMode: 28,
+	leftStickDeadzone: 29,
+	leftStickCurve: 30,
+	rightStickDeadzone: 31,
+	rightStickCurve: 32,
+	leftTriggerStart: 33,
+	leftTriggerFull: 34,
+	rightTriggerStart: 35,
+	rightTriggerFull: 36,
+	profileChord: 37,
+	battery: 38,
 } as const;
 
 /** Bits of XS_FIELD.padSticks. */
@@ -95,6 +117,8 @@ export function xsWithPadChoice(padSticks: number, pad: 0 | 1, choice: number): 
 export const xsHasExtras = (v: readonly number[]) => v.length > XS_FIELD.steamRumble;
 /** The right trackpad can steer the right stick by finger speed. */
 export const xsHasMouse = (v: readonly number[]) => v.length > XS_FIELD.padMouseDeadzone;
+/** Profiles, trackpad clicks, gyro button, stick and trigger shaping, battery. */
+export const xsHasProfiles = (v: readonly number[]) => v.length > XS_FIELD.battery;
 /** How many XS_ACTIONS / XS_GYRO_MODES such older firmware knows. */
 export const XS_OLD_ACTIONS = 16;
 export const XS_OLD_GYRO_MODES = 4;
@@ -135,6 +159,18 @@ export const XS_GYRO_MODES = [
 	'While right grip held',
 	'While both grips held',
 ] as const;
+/** kGyroButtons in xs_settings.cpp. */
+export const XS_GYRO_BUTTONS = [
+	'— none —',
+	'L4',
+	'L5',
+	'R4',
+	'R5',
+	'QAM (3 dots)',
+	'Left trackpad click',
+	'Right trackpad click',
+] as const;
+export const XS_GYRO_BUTTON_MODES = ['Hold: gyro on', 'Hold: gyro paused', 'Press: gyro on / off'] as const;
 export const XS_GYRO_AXES = ['Yaw (turn)', 'Roll (tilt)'] as const;
 
 /** UARTE ERRORSRC bits, as the nRF ORs them together. */
@@ -155,6 +191,8 @@ export interface XsGyroSample {
 	aimHeld: boolean;
 	leftGrip: boolean;
 	rightGrip: boolean;
+	/** The button reserved for the gyro. */
+	button: boolean;
 }
 
 export interface XsReply {
@@ -184,6 +222,8 @@ export interface XsReply {
 	gyro: XsGyroSample | null;
 	/** How the console sees the puck; null on older firmware. */
 	console: { configured: boolean; suspended: boolean; packets: number; authDone: boolean } | null;
+	/** Settings profile in use; null on firmware without profiles. */
+	profile: { active: number; count: number } | null;
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -224,6 +264,7 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 		appBase: null,
 		gyro: null,
 		console: null,
+		profile: null,
 	};
 	if (p.length < d + 10) return out;
 	const flags = p[d + 1];
@@ -259,6 +300,7 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 			aimHeld: !!(gate & 2),
 			leftGrip: !!(gate & 4),
 			rightGrip: !!(gate & 8),
+			button: !!(gate & 16),
 		};
 	}
 	if (p.length >= d + 50) {
@@ -271,12 +313,16 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 			packets: u16(p, c + 2),
 		};
 	}
+	if (p.length >= d + 52) out.profile = { active: p[d + 50], count: p[d + 51] };
 	return out;
 }
 
 /** The gyro part of XsSettings::mapper_config(), from the raw setting bytes. */
 export interface XsGyroConfig {
 	mode: number;
+	/** 0 none; otherwise buttonMode says what the reserved button does. */
+	button: number;
+	buttonMode: number;
 	roll: boolean;
 	fullScaleDps: number;
 	curve: number;
@@ -289,6 +335,8 @@ export interface XsGyroConfig {
 export function gyroConfig(v: readonly number[]): XsGyroConfig {
 	return {
 		mode: v[XS_FIELD.gyroMode],
+		button: v[XS_FIELD.gyroButton] ?? 0,
+		buttonMode: v[XS_FIELD.gyroButtonMode] ?? 0,
 		roll: v[XS_FIELD.gyroAxis] === 1,
 		fullScaleDps: 3600 / Math.max(1, v[XS_FIELD.gyroSensitivity]),
 		curve: v[XS_FIELD.gyroCurve] / 100,
@@ -299,7 +347,7 @@ export function gyroConfig(v: readonly number[]): XsGyroConfig {
 	};
 }
 
-/** Mapper::gyro_active(): whether the mode's condition holds for this sample. */
+/** gyro_gate() in mapper.cpp: whether the mode's condition holds for this sample. */
 export function gyroGate(mode: number, s: XsGyroSample): boolean {
 	switch (mode) {
 		case 1:
@@ -358,12 +406,26 @@ export class GyroSim {
 	private vx = 0;
 	private vy = 0;
 	private lastTs: number | null = null;
+	private toggled = false;
+	private held = false;
 
 	reset() {
 		Object.assign(this, { calibrated: false, active: false, speed: 0, rx: 0, ry: 0, stillUs: 0, vx: 0, vy: 0 });
 		this.bias = [0, 0, 0];
 		this.prev = [0, 0, 0];
 		this.lastTs = null;
+		this.toggled = this.held = false;
+	}
+
+	/** Mapper::gyro_active(). */
+	private gate(s: XsGyroSample, c: XsGyroConfig): boolean {
+		const gate = gyroGate(c.mode, s);
+		if (!c.button) return gate;
+		if (s.button && !this.held) this.toggled = !this.toggled;
+		this.held = s.button;
+		if (c.buttonMode === 1) return gate && !s.button;
+		if (c.buttonMode === 2) return c.mode === 0 ? this.toggled : gate && !this.toggled;
+		return gate || s.button;
 	}
 
 	/** Returns false when the sample repeats the previous one. */
@@ -388,7 +450,7 @@ export class GyroSim {
 			this.calibrated = true;
 		}
 
-		this.active = gyroGate(c.mode, s);
+		this.active = this.gate(s, c);
 		if (!this.active || !this.calibrated) {
 			this.vx = this.vy = 0;
 		} else {

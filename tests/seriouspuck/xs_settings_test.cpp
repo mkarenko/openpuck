@@ -53,6 +53,27 @@ void test_set_clamps_and_rejects()
 	CHECK_EQ(s.v[XsPaddleR5], ActRT);
 }
 
+void test_new_fields_default_to_no_change()
+{
+	const MapperConfig m = XsSettings::defaults().mapper();
+	CHECK_EQ(m.left_pad_click | m.right_pad_click, 0u);
+	CHECK(!m.left_pad_zones);
+	CHECK_EQ(m.gyro_button, 0u);
+	CHECK(m.left_stick.curve == 1.0f && m.right_stick.deadzone == 0.0f);
+	CHECK_EQ(m.left_trigger.start, 0);
+	CHECK_EQ(m.left_trigger.full, 0xffff);
+	CHECK(m.profile_chord);
+	CHECK_EQ(XsSettings::defaults().v[XsBattery], 0);
+
+	XsSettings s = XsSettings::defaults();
+	s.set(XsGyroButton, 99);
+	CHECK_EQ(s.mapper().gyro_button, (uint32_t)RPadClick);
+	s.set(XsZoneLeft, ActRT);
+	CHECK_EQ(s.mapper().left_pad_zone[3], (uint32_t)XboxRT);
+	s.set(XsRightTriggerFull, 0);
+	CHECK_EQ(s.v[XsRightTriggerFull], 5);
+}
+
 void test_rebinding()
 {
 	XsSettings s = XsSettings::defaults();
@@ -86,6 +107,7 @@ int main()
 {
 	test_defaults_match_previous_gyro();
 	test_set_clamps_and_rejects();
+	test_new_fields_default_to_no_change();
 	test_rebinding();
 	return test_result("xs_settings_test");
 }

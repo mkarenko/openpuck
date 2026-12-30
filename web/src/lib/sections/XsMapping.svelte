@@ -6,6 +6,8 @@
 		XS_ACTIONS,
 		XS_DPAD_OPTS,
 		XS_FIELD,
+		XS_GYRO_BUTTONS,
+		XS_GYRO_BUTTON_MODES,
 		XS_GYRO_AXES,
 		XS_GYRO_MODES,
 		XS_MOUSE_CHOICE,
@@ -14,6 +16,7 @@
 		XS_QAM_ACTIONS,
 		xsHasExtras,
 		xsHasMouse,
+		xsHasProfiles,
 		xsPadChoice,
 		xsWithPadChoice,
 	} from '$lib/protocol/xs';
@@ -29,6 +32,8 @@
 	const hasMouse = $derived(!!v && xsHasMouse(v));
 	const actions = $derived(extras ? XS_ACTIONS : XS_ACTIONS.slice(0, XS_OLD_ACTIONS));
 	const gyroModes = $derived(extras ? XS_GYRO_MODES : XS_GYRO_MODES.slice(0, XS_OLD_GYRO_MODES));
+	const hasProfiles = $derived(!!v && xsHasProfiles(v));
+	const zones = $derived(!!v?.[XS_FIELD.leftPadZones]);
 	const padBits = $derived(v?.[XS_FIELD.padSticks] ?? 0);
 
 	// In BACK_LABELS order; the settings table keeps both left paddles first.
@@ -43,6 +48,24 @@
 	const MOUSE_SLIDERS: Slider[] = [
 		{ f: XS_FIELD.padMouseSpeed, label: 'Swipe sensitivity', min: 10, max: 200, fmt: (x) => `${x}%` },
 		{ f: XS_FIELD.padMouseDeadzone, label: 'Dead-zone offset', min: 0, max: 60, fmt: (x) => `${x}%` },
+	];
+	const PROFILE_DIRECTIONS = ['up', 'right', 'down', 'left'];
+	const ZONES: [string, number][] = [
+		['Left trackpad up', XS_FIELD.zoneUp],
+		['Left trackpad right', XS_FIELD.zoneRight],
+		['Left trackpad down', XS_FIELD.zoneDown],
+		['Left trackpad left', XS_FIELD.zoneLeft],
+	];
+	const pct = (x: number) => `${x}%`;
+	const STICK_SLIDERS: Slider[] = [
+		{ f: XS_FIELD.leftStickDeadzone, label: 'Left stick dead zone', min: 0, max: 50, fmt: pct },
+		{ f: XS_FIELD.leftStickCurve, label: 'Left stick curve', min: 50, max: 200, fmt: pct },
+		{ f: XS_FIELD.rightStickDeadzone, label: 'Right stick dead zone', min: 0, max: 50, fmt: pct },
+		{ f: XS_FIELD.rightStickCurve, label: 'Right stick curve', min: 50, max: 200, fmt: pct },
+		{ f: XS_FIELD.leftTriggerStart, label: 'LT starts at', min: 0, max: 50, fmt: pct },
+		{ f: XS_FIELD.leftTriggerFull, label: 'LT full at', min: 5, max: 100, fmt: pct },
+		{ f: XS_FIELD.rightTriggerStart, label: 'RT starts at', min: 0, max: 50, fmt: pct },
+		{ f: XS_FIELD.rightTriggerFull, label: 'RT full at', min: 5, max: 100, fmt: pct },
 	];
 	const SLIDERS: Slider[] = [
 		{
@@ -98,6 +121,57 @@
 		{r ? `The puck has settings table v${r.version}; update the nRF firmware.` : 'Loading…'}
 	</p>
 {:else}
+	{#if r?.profile}
+		{@const active = r.profile.active}
+		<div class="border-app-line mb-4 space-y-2 border-b pb-3">
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="mr-2 text-sm">Profile</span>
+				{#each { length: r.profile.count } as _, i (i)}
+					<button
+						type="button"
+						class="btn btn-sm {i === active ? 'preset-filled-primary-500' : 'preset-tonal-surface'}"
+						aria-pressed={i === active}
+						onclick={() => xs.selectProfile(i)}
+					>
+						{i + 1}
+					</button>
+				{/each}
+				<select
+					class="select ml-auto w-auto text-sm"
+					aria-label="Copy this profile"
+					value=""
+					onchange={(e) => {
+						const to = +e.currentTarget.value;
+						e.currentTarget.value = '';
+						confirming = {
+							title: `Copy to profile ${to + 1}`,
+							body: [`Profile ${to + 1} is overwritten with the settings of profile ${active + 1}.`],
+							confirmLabel: 'Copy',
+							onConfirm: () => xs.copyToProfile(to),
+						};
+					}}
+				>
+					<option value="" disabled>Copy to…</option>
+					{#each { length: r.profile.count } as _, i (i)}
+						{#if i !== active}<option value={i}>Profile {i + 1}</option>{/if}
+					{/each}
+				</select>
+			</div>
+			<Toggle
+				label="Switch with QAM + D-pad"
+				checked={!!v[XS_FIELD.profileChord]}
+				onChange={(on) => xs.set(XS_FIELD.profileChord, on ? 1 : 0)}
+			/>
+			<p class="text-app-muted text-xs">
+				{#if v[XS_FIELD.profileChord]}
+					Hold QAM and press {PROFILE_DIRECTIONS.map((d, i) => `${d} (${i + 1})`).join(', ')}. The controller ticks the
+					profile's number. A short QAM press is sent when you let go of it.
+				{:else}
+					Off in this profile: switch back here in the panel.
+				{/if}
+			</p>
+		</div>
+	{/if}
 	<div class="grid gap-x-8 gap-y-3 autofit-[320px]">
 		<div class="space-y-3">
 			{@render heading('Back paddles')}
@@ -109,6 +183,27 @@
 			{:else}
 				<p class="text-app-muted text-xs">
 					Update the nRF firmware for QAM, Share, LT/RT, A/B swap, LED, haptics, D-pad and grip options.
+				</p>
+			{/if}
+
+			{#if hasProfiles}
+				{@render heading('Trackpad clicks')}
+				{@render picker('Right trackpad click', XS_FIELD.rightPadClick, actions)}
+				<Toggle
+					label="Left trackpad as four buttons"
+					checked={zones}
+					onChange={(on) => xs.set(XS_FIELD.leftPadZones, on ? 1 : 0)}
+				/>
+				{#if zones}
+					{#each ZONES as [label, field] (field)}{@render picker(label, field, actions)}{/each}
+				{:else}
+					{@render picker('Left trackpad click', XS_FIELD.leftPadClick, actions)}
+				{/if}
+
+				{@render heading('Sticks and triggers')}
+				{#each STICK_SLIDERS as s (s.f)}{@render slider(s)}{/each}
+				<p class="text-app-muted text-xs">
+					Curve: 100% is linear, more is finer near the centre. For a hair trigger set “full at” to 5–10%.
 				</p>
 			{/if}
 		</div>
@@ -147,6 +242,14 @@
 						{v[XS_FIELD.ledBright] ? `${v[XS_FIELD.ledBright]}%` : 'Auto'}
 					</span>
 				</label>
+			{/if}
+
+			{#if hasProfiles}
+				<Toggle
+					label="Show battery on the console (experimental)"
+					checked={!!v[XS_FIELD.battery]}
+					onChange={(on) => xs.set(XS_FIELD.battery, on ? 1 : 0)}
+				/>
 			{/if}
 
 			{@render heading('Trackpad → stick')}
@@ -192,6 +295,13 @@
 
 			{@render heading('Gyro → right stick')}
 			{@render picker('Active', XS_FIELD.gyroMode, gyroModes)}
+			{#if hasProfiles}
+				{@render picker('Gyro button', XS_FIELD.gyroButton, XS_GYRO_BUTTONS)}
+				{#if v[XS_FIELD.gyroButton]}
+					{@render picker('Gyro button does', XS_FIELD.gyroButtonMode, XS_GYRO_BUTTON_MODES)}
+					<p class="text-app-muted text-xs">This button no longer sends its own mapping.</p>
+				{/if}
+			{/if}
 			{@render picker('Horizontal axis', XS_FIELD.gyroAxis, XS_GYRO_AXES)}
 			{#each SLIDERS as s (s.f)}{@render slider(s)}{/each}
 			<Toggle
@@ -213,7 +323,11 @@
 		onclick={() =>
 			(confirming = {
 				title: 'Restore defaults',
-				body: ['Every Xbox Series setting goes back to its default.'],
+				body: [
+					r?.profile
+						? `Every setting of profile ${r.profile.active + 1} goes back to its default.`
+						: 'Every Xbox Series setting goes back to its default.',
+				],
 				confirmLabel: 'Restore',
 				onConfirm: () => xs.restoreDefaults(),
 			})}

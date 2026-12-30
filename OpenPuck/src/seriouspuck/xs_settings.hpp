@@ -65,12 +65,34 @@ enum XsField : uint8_t {
 	XsSteamRumble, // 0/1: console rumble on the Steam Controller
 	XsPadMouseSpeed, // 10..200 percent
 	XsPadMouseDeadzone, // 0..60 percent
+	XsLeftPadClick, // 20: XsAction
+	XsRightPadClick,
+	XsLeftPadZones, // 0/1: the four fields below instead of XsLeftPadClick
+	XsZoneUp, // XsAction
+	XsZoneRight,
+	XsZoneDown,
+	XsZoneLeft,
+	// 0 none, L4, L5, R4, R5, QAM, left trackpad click, right trackpad click
+	XsGyroButton,
+	XsGyroButtonMode, // GyroButtonMode
+	XsLeftStickDeadzone, // 0..50 percent
+	XsLeftStickCurve, // 50..200 percent
+	XsRightStickDeadzone,
+	XsRightStickCurve,
+	XsLeftTriggerStart, // 0..50 percent of the travel
+	XsLeftTriggerFull, // 5..100 percent of the travel
+	XsRightTriggerStart,
+	XsRightTriggerFull,
+	XsProfileChord, // 0/1: QAM + D-pad picks a profile
+	XsBattery, // 0/1: tell the console the Steam Controller's battery level
 	XsFieldCount
 };
 
 // Version 1 tables carried keyboard and mouse fields in the middle and are not read. New fields
 // go at the end without a new version: a shorter stored table keeps their defaults.
 constexpr uint8_t kXsSettingsVersion = 2;
+// Independent tables, one of them in use.
+constexpr uint8_t kXsProfiles = 4;
 
 struct XsSettings {
 	uint8_t v[XsFieldCount]{};
